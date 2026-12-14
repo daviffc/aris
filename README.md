@@ -10,6 +10,31 @@ Aris is a backend workflow automation engine built with Java 21 and Spring Boot.
 
 The project focuses on backend engineering concepts including execution lifecycle management, relational persistence, asynchronous processing, automated testing, and containerized delivery.
 
+## Quickstart
+
+Requires only Docker.
+
+```bash
+git clone https://github.com/daviffc/aris.git
+cd aris
+docker compose up --build
+```
+
+The stack starts PostgreSQL and the API on `http://127.0.0.1:8080`, and seeds a demo workflow called `demo-hello`.
+
+```bash
+# list workflows
+curl -s http://127.0.0.1:8080/workflows
+
+# trigger the demo workflow
+curl -s -X POST http://127.0.0.1:8080/workflows/00000000-0000-4000-8000-000000000001/executions
+
+# follow the execution, including the log of every step attempt
+curl -s http://127.0.0.1:8080/executions/<execution-id>
+```
+
+Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
+
 ## Features
 
 - REST API for creating and retrieving workflows
