@@ -1,7 +1,7 @@
 
 # Aris — Workflow Automation Engine
 
-[![Aris CI](https://github.com/daviffc/Aris-TaskScheduller/actions/workflows/ci.yml/badge.svg)](https://github.com/daviffc/Aris-TaskScheduller/actions/workflows/ci.yml)
+[![Aris CI](https://github.com/daviffc/aris/actions/workflows/ci.yml/badge.svg)](https://github.com/daviffc/aris/actions/workflows/ci.yml)
 ![Java](https://img.shields.io/badge/Java-21-blue)
 ![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.5-green)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
@@ -9,6 +9,31 @@
 Aris is a backend workflow automation engine built with Java 21 and Spring Boot. It supports scheduled and manually triggered workflows, ordered execution steps, retry policies, and persistent execution history.
 
 The project focuses on backend engineering concepts including execution lifecycle management, relational persistence, asynchronous processing, automated testing, and containerized delivery.
+
+## Quickstart
+
+Requires only Docker.
+
+```bash
+git clone https://github.com/daviffc/aris.git
+cd aris
+docker compose up --build
+```
+
+The stack starts PostgreSQL and the API on `http://127.0.0.1:8080`, and seeds a demo workflow called `demo-hello`.
+
+```bash
+# list workflows
+curl -s http://127.0.0.1:8080/workflows
+
+# trigger the demo workflow
+curl -s -X POST http://127.0.0.1:8080/workflows/00000000-0000-4000-8000-000000000001/executions
+
+# follow the execution, including the log of every step attempt
+curl -s http://127.0.0.1:8080/executions/<execution-id>
+```
+
+Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
 
 ## Features
 
@@ -115,8 +140,8 @@ Step execution supports retries and records the outcome of each attempt.
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/daviffc/Aris-TaskScheduller.git
-cd Aris-TaskScheduller
+git clone https://github.com/daviffc/aris.git
+cd aris
 ```
 
 ### 2. Configure PostgreSQL

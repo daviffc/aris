@@ -1,13 +1,12 @@
-
 services:
   postgres:
     image: postgres:16
     container_name: aris-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME:?DB_NAME is required}
-      POSTGRES_USER: ${DB_USER:?DB_USER is required}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      POSTGRES_DB: ${DB_NAME:-aris}
+      POSTGRES_USER: ${DB_USER:-aris}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-aris_local}
     ports:
       - "127.0.0.1:${DB_PORT:-5455}:5432"
     volumes:
@@ -17,6 +16,22 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  app:
+    build: .
+    container_name: aris-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-aris}
+      DB_USER: ${DB_USER:-aris}
+      DB_PASSWORD: ${DB_PASSWORD:-aris_local}
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/demo
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
 
 volumes:
   aris-pgdata:
