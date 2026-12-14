@@ -1,7 +1,7 @@
 
 # Aris — Workflow Automation Engine
 
-[![Aris CI](https://github.com/daviffc/Aris-TaskScheduller/actions/workflows/ci.yml/badge.svg)](https://github.com/daviffc/Aris-TaskScheduller/actions/workflows/ci.yml)
+[![Aris CI](https://github.com/daviffc/aris/actions/workflows/ci.yml/badge.svg)](https://github.com/daviffc/aris/actions/workflows/ci.yml)
 ![Java](https://img.shields.io/badge/Java-21-blue)
 ![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.5-green)
 ![License](https://img.shields.io/badge/License-MIT-lightgrey)
@@ -115,8 +115,8 @@ Step execution supports retries and records the outcome of each attempt.
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/daviffc/Aris-TaskScheduller.git
-cd Aris-TaskScheduller
+git clone https://github.com/daviffc/aris.git
+cd aris
 ```
 
 ### 2. Configure PostgreSQL
