@@ -16,6 +16,8 @@ import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.util.Timeout;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -30,6 +32,8 @@ import java.util.stream.Collectors;
 
 @Component
 public class HttpRequestExecutor implements ActionExecutor {
+
+    private static final Logger log = LoggerFactory.getLogger(HttpRequestExecutor.class);
 
     private final boolean enabled;
     private final Set<String> allowedHosts;
@@ -142,10 +146,7 @@ public class HttpRequestExecutor implements ActionExecutor {
                     );
                 }
 
-                System.out.println(
-                        "[HTTP_REQUEST] " + method + " " + host
-                                + " -> " + responseCode
-                );
+                log.info("[HTTP_REQUEST] {} {} -> {}", method, host, responseCode);
             }
         }
     }

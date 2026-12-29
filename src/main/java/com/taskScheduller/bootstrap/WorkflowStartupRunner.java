@@ -5,11 +5,15 @@ import com.taskScheduller.domain.Workflow;
 import com.taskScheduller.domain.enums.TriggerType;
 import com.taskScheduller.engine.WorkflowScheduller;
 import com.taskScheduller.repository.WorkflowRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
 @Component
 public class WorkflowStartupRunner implements CommandLineRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(WorkflowStartupRunner.class);
 
     private final WorkflowScheduller scheduler;
     private final WorkflowRepository workflowRepository;
@@ -36,6 +40,6 @@ public class WorkflowStartupRunner implements CommandLineRunner {
 
         scheduler.start();
 
-        System.out.println("Scheduler started with " + restored + " restored workflows");
+        log.info("Scheduler started with {} restored workflows", restored);
     }
 }
