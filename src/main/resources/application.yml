@@ -21,3 +21,8 @@ aris:
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
   port: ${SERVER_PORT:8080}
+
+logging:
+  pattern:
+    # Every line written while an execution runs carries its ids (see ExecutionMdc).
+    level: "%5p [workflow=%X{workflowId:-} execution=%X{executionId:-}]"

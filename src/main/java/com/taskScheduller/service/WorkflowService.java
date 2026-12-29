@@ -8,10 +8,14 @@ import com.taskScheduller.domain.Step;
 import com.taskScheduller.domain.Trigger;
 import com.taskScheduller.domain.Workflow;
 import com.taskScheduller.domain.enums.TriggerType;
+import com.taskScheduller.engine.ExecutionMdc;
 import com.taskScheduller.engine.WorkflowExecutor;
 import com.taskScheduller.engine.WorkflowScheduller;
 import com.taskScheduller.repository.ExecutionRepository;
 import com.taskScheduller.repository.WorkflowRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
@@ -21,6 +25,8 @@ import java.util.concurrent.RejectedExecutionException;
 
 @Service
 public class WorkflowService {
+
+    private static final Logger log = LoggerFactory.getLogger(WorkflowService.class);
 
     private final WorkflowRepository workflowRepository;
     private final ExecutionRepository executionRepository;
@@ -107,10 +113,12 @@ public class WorkflowService {
 
             try {
                 executionPool.submit(() -> {
-                    System.out.println(
-                            "Running execution " + execution.getId()
-                                    + " on thread "
-                                    + Thread.currentThread().getName()
+                    MDC.put(ExecutionMdc.WORKFLOW_ID, workflow.getId());
+                    MDC.put(ExecutionMdc.EXECUTION_ID, execution.getId());
+
+                    log.info(
+                            "Running manual execution {} of workflow {}",
+                            execution.getId(), workflow.getId()
                     );
 
                     try {
@@ -122,20 +130,22 @@ public class WorkflowService {
                     } catch (Exception e) {
                         execution.markFailed();
 
-                        System.err.println(
-                                "Execution " + execution.getId()
-                                        + " crashed: " + e
+                        log.error(
+                                "Manual execution {} of workflow {} crashed",
+                                execution.getId(), workflow.getId(), e
                         );
 
                     } finally {
                         try {
                             executionRepository.save(execution);
                         } catch (Exception e) {
-                            System.err.println(
-                                    "Failed to persist execution "
-                                            + execution.getId()
-                                            + ": " + e
+                            log.error(
+                                    "Failed to persist execution {} of workflow {}",
+                                    execution.getId(), workflow.getId(), e
                             );
+                        } finally {
+                            MDC.remove(ExecutionMdc.EXECUTION_ID);
+                            MDC.remove(ExecutionMdc.WORKFLOW_ID);
                         }
                     }
                 });

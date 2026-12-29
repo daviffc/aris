@@ -2,11 +2,16 @@ package com.taskScheduller.actions;
 
 import com.taskScheduller.domain.ActionExecutor;
 import com.taskScheduller.domain.enums.ActionType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.Map;
+
 @Component
 public class LogMessageExecutor implements ActionExecutor {
+
+    private static final Logger log = LoggerFactory.getLogger(LogMessageExecutor.class);
 
     @Override
     public ActionType supports() {
@@ -19,6 +24,6 @@ public class LogMessageExecutor implements ActionExecutor {
         if (message == null) {
             throw new IllegalArgumentException("LOG_MESSAGE step requires a 'message' config key");
         }
-        System.out.println("[LOG_MESSAGE] " + message);
+        log.info("[LOG_MESSAGE] {}", message);
     }
 }

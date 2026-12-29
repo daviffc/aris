@@ -40,6 +40,8 @@ Short records of the choices that shape Aris, what was considered instead, and w
 
 Scheduled runs also execute on the scheduler thread, so a slow workflow delays the next due one.
 
+**Persisting the next run is best effort.** After each run the worker advances `nextRunTime` in memory, tries to save it and puts the workflow back in the queue even when the save fails (the failure is logged with the workflow id). The alternative, skipping the re-queue on a failed save, was the original behaviour and silently stopped the workflow until a restart. The cost: if the database stays down and the application restarts, the workflow resumes from the last saved `next_run_time`, which may be in the past, so it runs once right away. `WorkflowSchedullerTest.workflowStaysScheduled_whenSavingItsNextRunFails` covers it.
+
 ## 4. Retries per step, inside the same execution
 
 **Decision:** retries happen inside `WorkflowExecutor`, per step, up to `max_retries`, sleeping `retry_backoff_millis` between attempts. Every attempt is written to `execution_logs` with its `attempt_number`.
