@@ -47,7 +47,7 @@ Short records of the choices that shape Aris, what was considered instead, and w
 **Costs and semantics:**
 - An instance that was down for several intervals runs a workflow once when it comes back, not once per missed interval: the next run is computed from "now", not from the old next run time.
 - Polling costs one small indexed query per instance per second even when nothing is due (`idx_workflows_next_run` is a partial index on enabled workflows).
-- A run is claimed before it executes. If the instance dies after the claim, the execution stays `PENDING` or `RUNNING` with an expired lease. Taking those runs back (at-least-once) is the next roadmap item; until then they are visible in the API but not retried.
+- A run is claimed before it executes. If the instance dies after the claim, the execution stays `PENDING` or `RUNNING` until its lease expires, and then another instance takes it back (decision 8).
 - Manual runs do not go through the claim store: they run on the instance that received the request, without owner or lease.
 
 ## 4. Retries per step, inside the same execution
@@ -58,7 +58,7 @@ Short records of the choices that shape Aris, what was considered instead, and w
 
 **Interruption:** when the application shuts down, the thread is interrupted and the executor stops retrying instead of sleeping through the backoff (`fix: stop workflow retries on interruption`). A retry never starts after shutdown began.
 
-**Cost:** the backoff is constant, not exponential, and there is no jitter. Retries happen in memory: if the process dies mid-retry, the execution stays `RUNNING` and is not resumed.
+**Cost:** the backoff is constant, not exponential, and there is no jitter. Retries happen in memory: if the process dies mid-retry, a scheduled run is taken back after its lease expires and starts again from its first step (decision 8); a manual run stays `RUNNING`.
 
 ## 5. HTTP actions disabled by default, with SSRF protection
 
@@ -79,3 +79,29 @@ Short records of the choices that shape Aris, what was considered instead, and w
 **Why:** the schema uses `JSONB`, `TIMESTAMPTZ`, partial indexes and `ON CONFLICT`. H2 emulates some of these partially and would let PostgreSQL-only bugs through.
 
 **Cost:** tests need Docker and are slower to start (a few seconds per container).
+
+## 8. Recovery of expired leases: at-least-once, fenced by the attempt number
+
+**Decision:** before claiming new due runs, every poll calls `JdbcRunClaimStore.recoverExpiredRuns`. In one transaction it selects scheduled runs in `PENDING` or `RUNNING` whose `lease_expires_at` passed, with `FOR UPDATE SKIP LOCKED`:
+- a run claimed fewer than `aris.scheduler.max-run-attempts` times (3) goes back to `PENDING` with the polling instance as owner, a new lease and `attempt + 1`; the instance runs it again from the first step, with a `lease-recovery` log line in front of its step logs;
+- a run that already used every attempt is marked `FAILED`, released, and gets a `lease-recovery` log line saying why. This happens even when the instance has no free slot, so a run that kills every instance it lands on (a poison run) stops after three tries.
+
+Every write about a claimed run is fenced: `startRun` and `completeRun` only update the row `WHERE owner_id = ? AND attempt = ?` and the run is still in progress. `attempt` is the fencing token. An instance that was paused longer than its lease (long GC pause, network partition from the database) and then finishes the run gets `false`, logs that the result was discarded and writes nothing, so it cannot overwrite the result of the instance that took over.
+
+**Why:**
+- A lease alone only tells who *should* own a run. Without the fence, the paused instance and the new owner would both write the final status and the last writer would win.
+- Expired leases are checked with the database clock, like the claim, so clock drift between instances does not matter.
+- Recovered runs use the same slots as new runs, so an instance never takes more work than `max-concurrent-runs`, and recovery comes first so an old run is not starved by new ones.
+
+**Semantics: at-least-once, not exactly-once.** A step can run twice: the old owner may still be executing it when the new owner starts. Aris cannot undo an HTTP call, so `HTTP_REQUEST` steps send an `Idempotency-Key` header (`<execution id>:<step id>`). The key is the same for every retry of the step and for every attempt of the run, so a receiver that stores it can apply a `POST` once. `POST` was added to HTTP actions in this change (JSON or text body, at most 64 KiB) because idempotency only matters for calls with effects.
+
+**Rejected alternatives:**
+- *Resume from the last finished step:* needs a durable checkpoint after every step and steps that tolerate being cut in half. Restarting from the first step is simpler to reason about, and the idempotency key covers the repeated calls.
+- *Mark every expired run as failed:* simple, but a crash would lose scheduled work, which is what the lease was for.
+- *Fail interrupted runs at startup:* `datasync-engine` does that today (`failInterrupted`), and it also fails runs of other instances that are still alive. The lease says which runs are really orphaned.
+- *Retry forever:* a run that crashes the process would cycle through every instance; the attempt limit stops it.
+
+**Limits:**
+- Manual runs have no owner and no lease, so a manual run whose instance dies stays `RUNNING`. Giving them a lease would require the API-only instances (scheduler disabled) to send heartbeats too.
+- A run is detected as orphaned only after the lease expires (30 s by default) plus one poll.
+- Step logs are written when a run completes, so an attempt that crashed leaves no step logs. The attempt that takes over records a `lease-recovery` line and then its own steps.

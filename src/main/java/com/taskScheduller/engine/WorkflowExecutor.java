@@ -62,7 +62,10 @@ public class WorkflowExecutor {
             attempt++;
 
             try {
-                executor.execute(step.getConfig());
+                executor.execute(
+                        new ActionContext(execution.getId(), step.getId()),
+                        step.getConfig()
+                );
 
                 if (Thread.currentThread().isInterrupted()) {
                     return StepExecutionResult.CANCELLED;

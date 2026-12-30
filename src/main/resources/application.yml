@@ -24,6 +24,8 @@ aris:
     lease: ${ARIS_SCHEDULER_LEASE:30s}
     heartbeat-interval: ${ARIS_SCHEDULER_HEARTBEAT_INTERVAL:10s}
     max-concurrent-runs: ${ARIS_SCHEDULER_MAX_CONCURRENT_RUNS:4}
+    # A run whose instance stopped renewing its lease is run again elsewhere, up to this many attempts.
+    max-run-attempts: ${ARIS_SCHEDULER_MAX_RUN_ATTEMPTS:3}
     instance-id: ${ARIS_INSTANCE_ID:}
 
 server:

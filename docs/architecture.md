@@ -37,6 +37,8 @@ Claimed runs execute on the shared execution pool, not on the polling thread. Th
 
 Several instances can share one database: each due slot is claimed by exactly one of them.
 
+Before claiming new runs, each poll takes back scheduled runs whose lease expired (`recoverExpiredRuns`): they go back to `PENDING` under the polling instance with `attempt + 1`, or are marked `FAILED` after `aris.scheduler.max-run-attempts`. Starting and completing a run are fenced by `owner_id` and `attempt`, so an instance that lost its lease cannot overwrite the result of the new owner.
+
 Scheduling is interval-based, despite the internal trigger name `CRON`.
 
 ### Workflow Executor

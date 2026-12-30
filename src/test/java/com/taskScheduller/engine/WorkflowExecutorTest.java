@@ -1,5 +1,6 @@
 package com.taskScheduller.engine;
 
+import com.taskScheduller.domain.ActionContext;
 import com.taskScheduller.domain.ActionExecutor;
 import com.taskScheduller.domain.Execution;
 import com.taskScheduller.domain.ExecutionLog;
@@ -73,6 +74,45 @@ class WorkflowExecutorTest {
         new WorkflowExecutor(List.of(spy)).execute(workflow, execution);
 
         assertThat(statusSeenByStep.get()).isEqualTo(ExecutionStatus.RUNNING);
+    }
+
+    @Test
+    void everyAttemptOfAStep_getsTheSameIdempotencyKey_andEachStepItsOwn() {
+        Step flaky = step("flaky", 1, ActionType.LOG_MESSAGE, 2);
+        Step second = step("second", 2, ActionType.LOG_MESSAGE, 0);
+        Workflow workflow = workflowWith(flaky, second);
+        Execution execution = new Execution(workflow.getId());
+        List<String> keys = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+
+        ActionExecutor recorder = new ActionExecutor() {
+            @Override
+            public ActionType supports() {
+                return ActionType.LOG_MESSAGE;
+            }
+
+            @Override
+            public void execute(Map<String, String> config) {
+                throw new AssertionError("the executor must pass the step context");
+            }
+
+            @Override
+            public void execute(ActionContext context, Map<String, String> config) {
+                keys.add(context.idempotencyKey());
+                if (calls.incrementAndGet() == 1) {
+                    throw new IllegalStateException("first attempt fails");
+                }
+            }
+        };
+
+        new WorkflowExecutor(List.of(recorder)).execute(workflow, execution);
+
+        assertThat(execution.getStatus()).isEqualTo(ExecutionStatus.SUCCEEDED);
+        assertThat(keys).containsExactly(
+                execution.getId() + ":" + flaky.getId(),
+                execution.getId() + ":" + flaky.getId(),
+                execution.getId() + ":" + second.getId()
+        );
     }
 
     @Test
