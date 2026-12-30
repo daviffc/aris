@@ -50,7 +50,7 @@ Each step can define:
 - Action type
 - Configuration
 - Maximum retry count
-- Retry backoff
+- Retry backoff (base of an exponential backoff with jitter, see `RetryBackoff`)
 
 A failing step can cause subsequent steps to be skipped.
 

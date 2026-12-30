@@ -144,6 +144,52 @@ class WorkflowExecutorTest {
     }
 
     @Test
+    void retries_waitAnExponentialBackoff_andNotAfterTheLastFailure() {
+        FakeActionExecutor fake = new FakeActionExecutor(ActionType.LOG_MESSAGE, 99);
+        List<Long> sleeps = new ArrayList<>();
+        RetryBackoff noJitter = new RetryBackoff(60_000, new java.util.random.RandomGenerator() {
+            @Override
+            public long nextLong() {
+                return 0;
+            }
+
+            @Override
+            public long nextLong(long bound) {
+                return bound - 1;
+            }
+        });
+        WorkflowExecutor executor = new WorkflowExecutor(List.of(fake), noJitter, sleeps::add);
+
+        Execution execution = executor.execute(workflowWith(
+                new Step("broken", 1, ActionType.LOG_MESSAGE, Map.of(), 3, 100)));
+
+        assertThat(execution.getStatus()).isEqualTo(ExecutionStatus.FAILED);
+        assertThat(fake.getCalls()).isEqualTo(4);
+        // three retries, three pauses: 100, 200 and 400 ms; nothing after the final failure
+        assertThat(sleeps).containsExactly(100L, 200L, 400L);
+        assertThat(execution.getLogs()).extracting(ExecutionLog::getMessage).containsExactly(
+                "simulated failure #1 (retrying in 100 ms)",
+                "simulated failure #2 (retrying in 200 ms)",
+                "simulated failure #3 (retrying in 400 ms)",
+                "simulated failure #4"
+        );
+    }
+
+    @Test
+    void zeroBackoff_retriesWithoutSleeping() {
+        FakeActionExecutor fake = new FakeActionExecutor(ActionType.LOG_MESSAGE, 2);
+        List<Long> sleeps = new ArrayList<>();
+        WorkflowExecutor executor = new WorkflowExecutor(
+                List.of(fake), RetryBackoff.withMaxDelay(60_000), sleeps::add);
+
+        Execution execution = executor.execute(workflowWith(step("flaky", 1, ActionType.LOG_MESSAGE, 2)));
+
+        assertThat(execution.getStatus()).isEqualTo(ExecutionStatus.SUCCEEDED);
+        assertThat(fake.getCalls()).isEqualTo(3);
+        assertThat(sleeps).isEmpty();
+    }
+
+    @Test
     void zeroRetries_failsOnFirstError() {
         FakeActionExecutor fake = new FakeActionExecutor(ActionType.LOG_MESSAGE, 99);
         WorkflowExecutor executor = new WorkflowExecutor(List.of(fake));

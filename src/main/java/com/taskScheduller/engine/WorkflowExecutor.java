@@ -4,16 +4,21 @@ package com.taskScheduller.engine;
 import com.taskScheduller.domain.*;
 import com.taskScheduller.domain.enums.ActionType;
 import com.taskScheduller.domain.enums.StepStatus;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @Component
 public class WorkflowExecutor {
 
     private final Map<ActionType, ActionExecutor> executors;
+    private final RetryBackoff retryBackoff;
+    private final Sleeper sleeper;
 
     private enum StepExecutionResult {
         SUCCEEDED,
@@ -22,6 +27,28 @@ public class WorkflowExecutor {
     }
 
     public WorkflowExecutor(List<ActionExecutor> actionExecutors) {
+        this(actionExecutors, RetryBackoff.DEFAULT_MAX_DELAY_MILLIS);
+    }
+
+    @Autowired
+    public WorkflowExecutor(
+            List<ActionExecutor> actionExecutors,
+            @Value("${aris.executor.max-retry-backoff-millis:300000}") long maxRetryBackoffMillis
+    ) {
+        this(
+                actionExecutors,
+                RetryBackoff.withMaxDelay(maxRetryBackoffMillis),
+                ThreadUtils::sleepQuietly
+        );
+    }
+
+    WorkflowExecutor(
+            List<ActionExecutor> actionExecutors,
+            RetryBackoff retryBackoff,
+            Sleeper sleeper
+    ) {
+        this.retryBackoff = Objects.requireNonNull(retryBackoff, "retryBackoff must not be null");
+        this.sleeper = Objects.requireNonNull(sleeper, "sleeper must not be null");
         this.executors = new HashMap<>();
 
         for (ActionExecutor executor : actionExecutors) {
@@ -92,23 +119,35 @@ public class WorkflowExecutor {
 
                 boolean hasRetriesLeft = attempt <= step.getMaxRetries();
 
-                StepStatus status = hasRetriesLeft
-                        ? StepStatus.RETRYING
-                        : StepStatus.FAILED;
+                if (!hasRetriesLeft) {
+                    execution.addLog(new ExecutionLog(
+                            step.getId(),
+                            step.getName(),
+                            StepStatus.FAILED,
+                            e.getMessage(),
+                            attempt
+                    ));
+
+                    return StepExecutionResult.FAILED;
+                }
+
+                // attempt 1 failed, so this is retry number 1, and so on.
+                long delayMillis = retryBackoff.delayMillis(
+                        step.getRetryBackoffMillis(),
+                        attempt
+                );
 
                 execution.addLog(new ExecutionLog(
                         step.getId(),
                         step.getName(),
-                        status,
-                        e.getMessage(),
+                        StepStatus.RETRYING,
+                        e.getMessage() + " (retrying in " + delayMillis + " ms)",
                         attempt
                 ));
 
-                if (!hasRetriesLeft) {
-                    return StepExecutionResult.FAILED;
+                if (delayMillis > 0) {
+                    sleeper.sleep(delayMillis);
                 }
-
-                ThreadUtils.sleepQuietly(step.getRetryBackoffMillis());
 
                 if (Thread.currentThread().isInterrupted()) {
                     return StepExecutionResult.CANCELLED;

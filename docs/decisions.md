@@ -52,13 +52,20 @@ Short records of the choices that shape Aris, what was considered instead, and w
 
 ## 4. Retries per step, inside the same execution
 
-**Decision:** retries happen inside `WorkflowExecutor`, per step, up to `max_retries`, sleeping `retry_backoff_millis` between attempts. Every attempt is written to `execution_logs` with its `attempt_number`.
+**Decision:** retries happen inside `WorkflowExecutor`, per step, up to `max_retries`. Between attempts the executor waits an exponential backoff with jitter computed by `RetryBackoff`: retry *n* waits between half and all of `retry_backoff_millis * 2^(n-1)`, capped by `aris.executor.max-retry-backoff-millis` (5 minutes by default). Every attempt is written to `execution_logs` with its `attempt_number`, and a `RETRYING` line says how long the pause is.
 
 **Why:** a failed step is retried without creating a new execution and without re-running the steps that already succeeded. The execution history shows exactly which attempt failed and why.
 
 **Interruption:** when the application shuts down, the thread is interrupted and the executor stops retrying instead of sleeping through the backoff (`fix: stop workflow retries on interruption`). A retry never starts after shutdown began.
 
-**Cost:** the backoff is constant, not exponential, and there is no jitter. Retries happen in memory: if the process dies mid-retry, a scheduled run is taken back after its lease expires and starts again from its first step (decision 8); a manual run stays `RUNNING`.
+**Why exponential with jitter:** a receiver that is down or overloaded needs more room after each failure, and a constant pause keeps hitting it at the same rate. Without jitter, runs that failed at the same moment (one outage, many workflows) would retry at the same instant and fail together again. Aris uses "equal jitter" (half fixed, half random) instead of "full jitter" (random from zero): full jitter spreads the load a little better, but it can retry almost immediately, and a step configured with a 1 s backoff should never be retried after a few milliseconds. The base is still the `retryBackoffMillis` of the step, so existing workflows keep working; their first retry now waits between half the base and the base, and later retries wait longer.
+
+**Rejected alternatives:**
+- *Constant backoff (version 1):* simple, but it does not back off from a struggling receiver and synchronises retries.
+- *Exponential without jitter:* backs off, but runs that failed together stay in lockstep.
+- *A retry library (Spring Retry, Resilience4j):* one formula and an interruption-aware loop do not justify a dependency, and the loop here also writes the execution log of every attempt.
+
+**Cost:** retries happen in memory: if the process dies mid-retry, a scheduled run is taken back after its lease expires and starts again from its first step (decision 8); a manual run stays `RUNNING`.
 
 ## 5. HTTP actions disabled by default, with SSRF protection
 

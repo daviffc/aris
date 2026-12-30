@@ -17,6 +17,9 @@ aris:
   http-actions:
     enabled: ${ARIS_HTTP_ACTIONS_ENABLED:false}
     allowed-hosts: ${ARIS_HTTP_ALLOWED_HOSTS:}
+  executor:
+    # Cap of one retry pause; retry n waits between half and all of retryBackoffMillis * 2^(n-1).
+    max-retry-backoff-millis: ${ARIS_MAX_RETRY_BACKOFF_MILLIS:300000}
   scheduler:
     # Every instance with the scheduler enabled claims due runs from PostgreSQL (see JdbcRunClaimStore).
     enabled: ${ARIS_SCHEDULER_ENABLED:true}

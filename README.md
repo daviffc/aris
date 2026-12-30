@@ -40,7 +40,7 @@ Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
 - REST API for creating and retrieving workflows
 - Manual and interval-based workflow triggers
 - Ordered workflow steps
-- Retry policies and configurable retry backoff
+- Retries per step with exponential backoff and jitter (capped)
 - Execution states and step-level logs
 - PostgreSQL persistence using Spring JDBC
 - Versioned database migrations with Flyway
@@ -127,7 +127,7 @@ PENDING -> RUNNING -> SUCCEEDED
                   \-> FAILED
 ```
 
-Step execution supports retries and records the outcome of each attempt.
+Step execution supports retries and records the outcome of each attempt. Retry *n* of a step waits between half and all of `retryBackoffMillis * 2^(n-1)`, capped by `aris.executor.max-retry-backoff-millis` (5 minutes); see [decision 4](docs/decisions.md#4-retries-per-step-inside-the-same-execution).
 
 Scheduled runs are claimed in PostgreSQL by one instance with a lease that it renews while the run is in progress. If that instance dies, another one takes the run back when the lease expires and runs it again from the first step, up to `aris.scheduler.max-run-attempts` (3) times, and then marks it `FAILED`. Delivery is at-least-once: HTTP actions send an `Idempotency-Key` header (`<execution id>:<step id>`) so the receiver can ignore repeats. See [decision 8](docs/decisions.md#8-recovery-of-expired-leases-at-least-once-fenced-by-the-attempt-number).
 
