@@ -1,0 +1,247 @@
+package com.taskScheduller.repository;
+
+import com.taskScheduller.domain.Execution;
+import com.taskScheduller.domain.Step;
+import com.taskScheduller.domain.Trigger;
+import com.taskScheduller.domain.Workflow;
+import com.taskScheduller.domain.enums.ActionType;
+import com.taskScheduller.domain.enums.ExecutionStatus;
+import com.taskScheduller.domain.enums.TriggerType;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@Testcontainers
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+class JdbcRunClaimStoreIntegrationTest {
+
+    private static final Duration LEASE = Duration.ofSeconds(30);
+
+    @Container
+    static final PostgreSQLContainer<?> postgres =
+            new PostgreSQLContainer<>("postgres:16-alpine")
+                    .withDatabaseName("aris_claims")
+                    .withUsername("aris_claims")
+                    .withPassword("test_password");
+
+    @DynamicPropertySource
+    static void configureDatabase(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        // The test drives the claim store itself; the application's own poller stays off.
+        registry.add("aris.scheduler.enabled", () -> "false");
+    }
+
+    @Autowired
+    private RunClaimStore claims;
+
+    @Autowired
+    private WorkflowRepository workflowRepository;
+
+    @Autowired
+    private ExecutionRepository executionRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @BeforeEach
+    void cleanDatabase() {
+        jdbcTemplate.update("DELETE FROM execution_logs");
+        jdbcTemplate.update("DELETE FROM executions");
+        jdbcTemplate.update("DELETE FROM workflow_steps");
+        jdbcTemplate.update("DELETE FROM workflows");
+    }
+
+    private Workflow saveCron(String name, Instant nextRunTime, boolean enabled) {
+        Workflow workflow = Workflow.restore(
+                UUID.randomUUID().toString(),
+                name,
+                "",
+                Trigger.restore(TriggerType.CRON, 60, nextRunTime),
+                enabled,
+                Instant.now(),
+                List.of(Step.restore(UUID.randomUUID().toString(), "s", 1,
+                        ActionType.LOG_MESSAGE, Map.of(), 0, 0))
+        );
+        return workflowRepository.save(workflow);
+    }
+
+    private Workflow saveManual() {
+        Workflow workflow = new Workflow("manual", "", Trigger.manual());
+        workflow.addStep(new Step("s", 1, ActionType.LOG_MESSAGE, Map.of(), 0, 0));
+        return workflowRepository.save(workflow);
+    }
+
+    private static Instant past() {
+        return Instant.now().minusSeconds(3600);
+    }
+
+    @Test
+    void claimsOnlyEnabledCronWorkflowsThatAreDue() {
+        Workflow due = saveCron("due", past(), true);
+        saveCron("later", Instant.now().plusSeconds(3600), true);
+        saveCron("disabled", past(), false);
+        saveManual();
+
+        List<ClaimedRun> claimed = claims.claimDueRuns("instance-a", 10, LEASE);
+
+        assertThat(claimed).extracting(ClaimedRun::workflowId).containsExactly(due.getId());
+    }
+
+    @Test
+    void claimInsertsAPendingExecutionWithOwnerAndLease_andMovesTheNextRunPastNow() {
+        Workflow due = saveCron("due", past(), true);
+
+        ClaimedRun run = claims.claimDueRuns("instance-a", 10, LEASE).getFirst();
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT status,
+                       owner_id,
+                       lease_expires_at > now() + INTERVAL '25 seconds' AS lease_ok,
+                       lease_expires_at <= now() + INTERVAL '31 seconds' AS lease_bounded
+                FROM executions WHERE id = ?
+                """, run.executionId());
+
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        assertThat(row.get("owner_id")).isEqualTo("instance-a");
+        assertThat(row.get("lease_ok")).isEqualTo(true);
+        assertThat(row.get("lease_bounded")).isEqualTo(true);
+
+        Boolean movedPastNow = jdbcTemplate.queryForObject(
+                "SELECT next_run_time > now() + INTERVAL '55 seconds' FROM workflows WHERE id = ?",
+                Boolean.class, due.getId());
+        assertThat(movedPastNow).isTrue();
+
+        // The same due slot is gone: a second poll finds nothing.
+        assertThat(claims.claimDueRuns("instance-b", 10, LEASE)).isEmpty();
+    }
+
+    @Test
+    void respectsTheLimit() {
+        for (int i = 0; i < 5; i++) {
+            saveCron("due-" + i, past(), true);
+        }
+
+        assertThat(claims.claimDueRuns("instance-a", 2, LEASE)).hasSize(2);
+        assertThat(claims.claimDueRuns("instance-a", 0, LEASE)).isEmpty();
+        assertThat(claims.claimDueRuns("instance-a", 10, LEASE)).hasSize(3);
+    }
+
+    @Test
+    void concurrentInstancesNeverClaimTheSameDueRunTwice() throws Exception {
+        int workflows = 40;
+        for (int i = 0; i < workflows; i++) {
+            saveCron("due-" + i, past(), true);
+        }
+
+        int instances = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(instances);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<List<ClaimedRun>>> results = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < instances; i++) {
+                String owner = "instance-" + i;
+                Callable<List<ClaimedRun>> poller = () -> {
+                    go.await();
+                    List<ClaimedRun> mine = new ArrayList<>();
+                    for (int poll = 0; poll < 20; poll++) {
+                        mine.addAll(claims.claimDueRuns(owner, 3, LEASE));
+                    }
+                    return mine;
+                };
+                results.add(pool.submit(poller));
+            }
+
+            go.countDown();
+
+            List<ClaimedRun> all = new ArrayList<>();
+            for (Future<List<ClaimedRun>> result : results) {
+                all.addAll(result.get(60, TimeUnit.SECONDS));
+            }
+
+            Set<String> workflowIds = new HashSet<>();
+            all.forEach(run -> workflowIds.add(run.workflowId()));
+
+            assertThat(all).hasSize(workflows);
+            assertThat(workflowIds).hasSize(workflows);
+
+            Integer executions = jdbcTemplate.queryForObject("SELECT count(*) FROM executions", Integer.class);
+            assertThat(executions).isEqualTo(workflows);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void renewLeases_extendsOnlyTheOwnersRunsThatAreStillInProgress() {
+        saveCron("a", past(), true);
+        saveCron("b", past(), true);
+
+        ClaimedRun mine = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+        ClaimedRun theirs = claims.claimDueRuns("instance-b", 1, LEASE).getFirst();
+
+        jdbcTemplate.update("UPDATE executions SET lease_expires_at = now() - INTERVAL '1 minute'");
+
+        int renewed = claims.renewLeases("instance-a", LEASE);
+
+        assertThat(renewed).isEqualTo(1);
+        assertThat(leaseInFuture(mine.executionId())).isTrue();
+        assertThat(leaseInFuture(theirs.executionId())).isFalse();
+
+        jdbcTemplate.update(
+                "UPDATE executions SET status = 'SUCCEEDED', lease_expires_at = now() - INTERVAL '1 minute' WHERE id = ?",
+                mine.executionId());
+
+        assertThat(claims.renewLeases("instance-a", LEASE)).isZero();
+        assertThat(leaseInFuture(mine.executionId())).isFalse();
+    }
+
+    @Test
+    void savingAnExecutionDoesNotClearItsOwnerOrLease() {
+        saveCron("a", past(), true);
+        ClaimedRun run = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+
+        Execution execution = Execution.restore(
+                run.executionId(), run.workflowId(), ExecutionStatus.PENDING, run.startTime(), null, List.of());
+        execution.markRunning();
+        executionRepository.save(execution);
+
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT status, owner_id, lease_expires_at IS NOT NULL AS has_lease FROM executions WHERE id = ?",
+                run.executionId());
+        assertThat(row.get("status")).isEqualTo("RUNNING");
+        assertThat(row.get("owner_id")).isEqualTo("instance-a");
+        assertThat(row.get("has_lease")).isEqualTo(true);
+    }
+
+    private boolean leaseInFuture(String executionId) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT lease_expires_at > now() FROM executions WHERE id = ?", Boolean.class, executionId));
+    }
+}

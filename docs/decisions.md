@@ -27,20 +27,28 @@ Short records of the choices that shape Aris, what was considered instead, and w
 
 **Cost:** the numbers are fixed in code, not configuration, and were not chosen from load testing. A rejected request is not retried by the server.
 
-## 3. Scheduling in memory with a priority queue
+## 3. Scheduled runs claimed in PostgreSQL with `FOR UPDATE SKIP LOCKED`
 
-**Decision:** CRON workflows (interval-based) are kept in a `PriorityBlockingQueue` ordered by `nextRunTime`. A single worker thread sleeps at most 500 ms, runs the due workflow and re-queues it with the next run time, which is persisted.
+**Decision:** the `workflows.next_run_time` column is the schedule; there is no in-memory queue. Every instance runs one polling thread (`WorkflowScheduller`) that, once per `aris.scheduler.poll-interval` (1 s), asks `JdbcRunClaimStore` for as many due runs as it has free slots. One transaction selects due CRON workflows with `FOR UPDATE SKIP LOCKED`, moves each one's `next_run_time` one interval past the database clock and inserts a `PENDING` execution with `owner_id` (the instance id) and `lease_expires_at`. The run then executes on the execution pool, never on the polling thread. While runs are in progress the same thread renews their leases every `heartbeat-interval` (10 s, lease 30 s).
 
-**Why:** simple, no extra infrastructure, and the next run time survives restarts because it is stored in `workflows.next_run_time` and reloaded at startup.
+**Why:**
+- Exactly one instance claims a due slot. A row locked by one claiming transaction is skipped by the others instead of blocking them, and once that transaction commits the row is no longer due. `JdbcRunClaimStoreIntegrationTest.concurrentInstancesNeverClaimTheSameDueRunTwice` runs four concurrent claimers over 40 due workflows and expects 40 claims, 40 distinct workflows and 40 execution rows.
+- Advancing the next run and inserting the execution in the same transaction removes the class of bug fixed in PR #16 (a run happened but its next run time was not saved): either both are written or neither is.
+- Times come from `now()` in PostgreSQL, so instances whose clocks drift still agree on what is due.
+- A semaphore with `max-concurrent-runs` permits (4) caps how many runs an instance claims; it never takes work it cannot start, so another instance can pick it up.
+- No new infrastructure: the database already exists and is the source of truth.
 
-**Known limitation:** this only works with **one instance**. Two instances would both load the same workflows and run them twice. The usual fixes are:
-- claim due rows in the database with `SELECT ... FOR UPDATE SKIP LOCKED`, so each run is taken by one instance only;
-- or a lock library such as ShedLock;
-- or an external scheduler (Quartz in clustered mode).
+**Rejected alternatives:**
+- *ShedLock:* it guarantees that a job runs on one node at a time, but it locks a whole job, not one run of one workflow, and gives no per-run owner or lease to recover from.
+- *Quartz in clustered mode:* solves the problem with 11 extra tables and its own threading model; too much to explain and operate for interval triggers.
+- *A message broker (RabbitMQ, Kafka):* would need an outbox to stay consistent with the database and one more service to run. The webhook-gateway project uses that design where delivery volume justifies it.
+- *Leader election (only one instance schedules):* simpler counting, but a dead leader stops all scheduling until a new one is elected, and the work is not spread.
 
-Scheduled runs also execute on the scheduler thread, so a slow workflow delays the next due one.
-
-**Persisting the next run is best effort.** After each run the worker advances `nextRunTime` in memory, tries to save it and puts the workflow back in the queue even when the save fails (the failure is logged with the workflow id). The alternative, skipping the re-queue on a failed save, was the original behaviour and silently stopped the workflow until a restart. The cost: if the database stays down and the application restarts, the workflow resumes from the last saved `next_run_time`, which may be in the past, so it runs once right away. `WorkflowSchedullerTest.workflowStaysScheduled_whenSavingItsNextRunFails` covers it.
+**Costs and semantics:**
+- An instance that was down for several intervals runs a workflow once when it comes back, not once per missed interval: the next run is computed from "now", not from the old next run time.
+- Polling costs one small indexed query per instance per second even when nothing is due (`idx_workflows_next_run` is a partial index on enabled workflows).
+- A run is claimed before it executes. If the instance dies after the claim, the execution stays `PENDING` or `RUNNING` with an expired lease. Taking those runs back (at-least-once) is the next roadmap item; until then they are visible in the API but not retried.
+- Manual runs do not go through the claim store: they run on the instance that received the request, without owner or lease.
 
 ## 4. Retries per step, inside the same execution
 
