@@ -17,6 +17,14 @@ aris:
   http-actions:
     enabled: ${ARIS_HTTP_ACTIONS_ENABLED:false}
     allowed-hosts: ${ARIS_HTTP_ALLOWED_HOSTS:}
+  scheduler:
+    # Every instance with the scheduler enabled claims due runs from PostgreSQL (see JdbcRunClaimStore).
+    enabled: ${ARIS_SCHEDULER_ENABLED:true}
+    poll-interval: ${ARIS_SCHEDULER_POLL_INTERVAL:1s}
+    lease: ${ARIS_SCHEDULER_LEASE:30s}
+    heartbeat-interval: ${ARIS_SCHEDULER_HEARTBEAT_INTERVAL:10s}
+    max-concurrent-runs: ${ARIS_SCHEDULER_MAX_CONCURRENT_RUNS:4}
+    instance-id: ${ARIS_INSTANCE_ID:}
 
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}

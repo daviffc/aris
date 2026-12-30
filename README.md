@@ -80,8 +80,9 @@ Aris follows a layered backend architecture:
           +------------+------------+
           |                         |
           v                         v
-  WorkflowScheduler          WorkflowExecutor
-          |                         |
+  WorkflowScheduller  ---->  WorkflowExecutor
+  (claims due runs          (on the execution pool)
+   from PostgreSQL)                 |
           |                         v
           |                  Action Executors
           |                  LOG_MESSAGE
@@ -297,8 +298,7 @@ Current limitations include:
 - Intended for trusted local development and testing
 - HTTP actions disabled by default
 - HTTP action allowlisting is not a complete SSRF defense
-- Scheduler designed for a single application instance
-- No distributed locking or coordination
+- Several instances can share one database (due runs are claimed with `FOR UPDATE SKIP LOCKED`), but a run whose instance dies after the claim is not retried yet
 - In-flight executions are not automatically recovered after every unexpected crash
 - Execution persistence does not provide exactly-once execution guarantees
 - Workflow scheduling uses intervals rather than cron expressions

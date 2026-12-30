@@ -19,7 +19,7 @@ Request DTOs use Jakarta Bean Validation for input constraints.
 
 ### Application Service
 
-`WorkflowService` coordinates workflow creation, persistence, scheduling, and manual execution submission.
+`WorkflowService` coordinates workflow creation, persistence and manual execution submission. Saving a CRON workflow is enough to schedule it.
 
 Manual executions use an asynchronous execution pool.
 
@@ -27,11 +27,15 @@ The pool has four worker threads and a bounded waiting queue.
 
 ### Workflow Scheduler
 
-`WorkflowScheduller` uses an in-memory priority queue ordered by the next execution time.
+`WorkflowScheduller` has no in-memory queue. The `workflows.next_run_time` column is the schedule.
 
-It restores eligible scheduled workflows from PostgreSQL during application startup.
+One polling thread per instance asks `JdbcRunClaimStore` for due runs, up to the number of free slots (`aris.scheduler.max-concurrent-runs`).
 
-The scheduler runs on a dedicated worker thread.
+The claim is one transaction: `SELECT ... FOR UPDATE SKIP LOCKED` on due CRON workflows, `next_run_time` moved one interval past the database clock, and a `PENDING` execution inserted with the instance id as `owner_id` and a `lease_expires_at`.
+
+Claimed runs execute on the shared execution pool, not on the polling thread. The polling thread renews the leases of its in-progress runs on every heartbeat.
+
+Several instances can share one database: each due slot is claimed by exactly one of them.
 
 Scheduling is interval-based, despite the internal trigger name `CRON`.
 
@@ -108,15 +112,15 @@ This does not guarantee exactly-once processing of external actions.
 
 A failed or interrupted process may leave an execution in an intermediate persisted state.
 
-The project does not implement a distributed execution lease, transactional outbox, or distributed scheduler coordination.
+Scheduled runs carry an owner and a lease, but expired leases are not recovered yet, and there is no transactional outbox.
 
 ## Scalability Constraints
 
-The scheduler is designed for a single running application instance.
+Several instances can share the database; due runs are claimed with `FOR UPDATE SKIP LOCKED`.
 
-Multiple instances sharing the same database could schedule the same workflow without a distributed coordination mechanism.
+A run whose instance dies after the claim keeps an expired lease and is not retried yet.
 
-The asynchronous execution pool is bounded, but the scheduled execution worker does not use the same pool.
+Manual and scheduled runs share the same bounded execution pool.
 
 ## Future Engineering Improvements
 

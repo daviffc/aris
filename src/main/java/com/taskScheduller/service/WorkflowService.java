@@ -7,10 +7,8 @@ import com.taskScheduller.domain.Execution;
 import com.taskScheduller.domain.Step;
 import com.taskScheduller.domain.Trigger;
 import com.taskScheduller.domain.Workflow;
-import com.taskScheduller.domain.enums.TriggerType;
 import com.taskScheduller.engine.ExecutionMdc;
 import com.taskScheduller.engine.WorkflowExecutor;
-import com.taskScheduller.engine.WorkflowScheduller;
 import com.taskScheduller.repository.ExecutionRepository;
 import com.taskScheduller.repository.WorkflowRepository;
 import org.slf4j.Logger;
@@ -32,17 +30,14 @@ public class WorkflowService {
     private final ExecutionRepository executionRepository;
     private final WorkflowExecutor executor;
     private final ExecutorService executionPool;
-    private final WorkflowScheduller scheduler;
 
     public WorkflowService(
             WorkflowRepository workflowRepository,
-            WorkflowScheduller scheduler,
             ExecutionRepository executionRepository,
             WorkflowExecutor executor,
             ExecutorService executionPool
     ) {
         this.workflowRepository = workflowRepository;
-        this.scheduler = scheduler;
         this.executionRepository = executionRepository;
         this.executor = executor;
         this.executionPool = executionPool;
@@ -96,11 +91,9 @@ public class WorkflowService {
             ));
         }
 
+        // A CRON workflow is scheduled by its next_run_time column: any instance's
+        // WorkflowScheduller claims it from the database once it is due.
         workflowRepository.save(workflow);
-
-        if (trigger.getType() == TriggerType.CRON) {
-            scheduler.schedule(workflow);
-        }
 
         return workflow;
     }

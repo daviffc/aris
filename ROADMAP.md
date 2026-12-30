@@ -13,7 +13,7 @@ Progress tracker for Aris version 2. Each item lands on `main` through a pull re
 ## Version 2
 - [x] Scheduler keeps a workflow queued when saving its next run fails (regression test), and logs
       through SLF4J with the workflow and execution ids in the MDC
-- [ ] Several instances: claim due runs in PostgreSQL with `FOR UPDATE SKIP LOCKED`, lease and
+- [x] Several instances: claim due runs in PostgreSQL with `FOR UPDATE SKIP LOCKED`, lease and
       heartbeat; scheduled runs execute off the scheduler thread
 - [ ] Recovery: runs stuck in `RUNNING` are retried or failed when the lease expires (at-least-once,
       documented), idempotency key on HTTP actions

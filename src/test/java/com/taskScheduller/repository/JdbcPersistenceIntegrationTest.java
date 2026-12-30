@@ -44,6 +44,8 @@ class JdbcPersistenceIntegrationTest {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
+        // Some workflows here have a next run time in the past; the scheduler must not claim them.
+        registry.add("aris.scheduler.enabled", () -> "false");
     }
 
     @Autowired
