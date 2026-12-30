@@ -116,7 +116,7 @@ Despite the name `CRON`, the current implementation does not parse traditional c
 Supported action types:
 
 - `LOG_MESSAGE`: writes a configured message.
-- `HTTP_REQUEST`: executes a restricted HTTP request when explicitly enabled.
+- `HTTP_REQUEST`: executes a restricted `GET`, `HEAD` or `POST` (JSON or text body up to 64 KiB) when explicitly enabled.
 
 HTTP actions are disabled by default.
 
@@ -128,6 +128,8 @@ PENDING -> RUNNING -> SUCCEEDED
 ```
 
 Step execution supports retries and records the outcome of each attempt.
+
+Scheduled runs are claimed in PostgreSQL by one instance with a lease that it renews while the run is in progress. If that instance dies, another one takes the run back when the lease expires and runs it again from the first step, up to `aris.scheduler.max-run-attempts` (3) times, and then marks it `FAILED`. Delivery is at-least-once: HTTP actions send an `Idempotency-Key` header (`<execution id>:<step id>`) so the receiver can ignore repeats. See [decision 8](docs/decisions.md#8-recovery-of-expired-leases-at-least-once-fenced-by-the-attempt-number).
 
 ## Requirements
 
@@ -298,9 +300,8 @@ Current limitations include:
 - Intended for trusted local development and testing
 - HTTP actions disabled by default
 - HTTP action allowlisting is not a complete SSRF defense
-- Several instances can share one database (due runs are claimed with `FOR UPDATE SKIP LOCKED`), but a run whose instance dies after the claim is not retried yet
-- In-flight executions are not automatically recovered after every unexpected crash
-- Execution persistence does not provide exactly-once execution guarantees
+- Scheduled runs are at-least-once: a run whose instance dies is executed again from its first step, so receivers of HTTP actions should honour the `Idempotency-Key` header
+- Manual runs are not recovered: if their instance dies, they stay `RUNNING`
 - Workflow scheduling uses intervals rather than cron expressions
 - No production cloud infrastructure or centralized monitoring
 

@@ -1,11 +1,13 @@
 package com.taskScheduller.actions;
 
+import com.taskScheduller.domain.ActionContext;
 import com.taskScheduller.domain.ActionExecutor;
 import com.taskScheduller.domain.enums.ActionType;
 
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpHead;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
@@ -14,6 +16,8 @@ import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.ClassicHttpResponse;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
 
 import org.slf4j.Logger;
@@ -24,14 +28,32 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+/**
+ * Runs {@code HTTP_REQUEST} steps: {@code GET}, {@code HEAD} or {@code POST} to an allowlisted HTTPS
+ * host that resolves to a public address.
+ *
+ * <p>When it runs as part of an execution, every request carries an {@code Idempotency-Key} header
+ * built from the execution id and the step id. A step can be sent more than once: it is retried after
+ * a failure, and a scheduled run is executed again when its instance dies (at-least-once). The key is
+ * the same in all those cases, so a receiver that stores it can apply the effect of a {@code POST}
+ * once.
+ */
 @Component
 public class HttpRequestExecutor implements ActionExecutor {
+
+    static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+    /** Largest {@code POST} body, in UTF-8 bytes. */
+    static final int MAX_BODY_BYTES = 64 * 1024;
+
+    private static final Set<String> BODY_CONTENT_TYPES = Set.of("application/json", "text/plain");
 
     private static final Logger log = LoggerFactory.getLogger(HttpRequestExecutor.class);
 
@@ -66,6 +88,15 @@ public class HttpRequestExecutor implements ActionExecutor {
 
     @Override
     public void execute(Map<String, String> config) throws Exception {
+        send(config, null);
+    }
+
+    @Override
+    public void execute(ActionContext context, Map<String, String> config) throws Exception {
+        send(config, context.idempotencyKey());
+    }
+
+    private void send(Map<String, String> config, String idempotencyKey) throws Exception {
         if (!enabled) {
             throw new IllegalStateException("HTTP actions are disabled");
         }
@@ -104,15 +135,7 @@ public class HttpRequestExecutor implements ActionExecutor {
                 .trim()
                 .toUpperCase(Locale.ROOT);
 
-        if (!method.equals("GET") && !method.equals("HEAD")) {
-            throw new IllegalArgumentException(
-                    "Unsupported HTTP method"
-            );
-        }
-
-        ClassicHttpRequest request = method.equals("GET")
-                ? new HttpGet(uri)
-                : new HttpHead(uri);
+        ClassicHttpRequest request = buildRequest(method, uri, config, idempotencyKey);
 
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
                 .setConnectTimeout(Timeout.ofSeconds(5))
@@ -149,5 +172,55 @@ public class HttpRequestExecutor implements ActionExecutor {
                 log.info("[HTTP_REQUEST] {} {} -> {}", method, host, responseCode);
             }
         }
+    }
+
+    /**
+     * Builds the request for one step. Package-private so tests can check method, headers and body
+     * without a network call.
+     */
+    static ClassicHttpRequest buildRequest(
+            String method,
+            URI uri,
+            Map<String, String> config,
+            String idempotencyKey) {
+
+        ClassicHttpRequest request = switch (method) {
+            case "GET" -> new HttpGet(uri);
+            case "HEAD" -> new HttpHead(uri);
+            case "POST" -> {
+                HttpPost post = new HttpPost(uri);
+                post.setEntity(body(config));
+                yield post;
+            }
+            default -> throw new IllegalArgumentException("Unsupported HTTP method");
+        };
+
+        if (idempotencyKey != null) {
+            request.setHeader(IDEMPOTENCY_KEY_HEADER, idempotencyKey);
+        }
+
+        return request;
+    }
+
+    private static StringEntity body(Map<String, String> config) {
+        String body = config.getOrDefault("body", "");
+
+        if (body.getBytes(StandardCharsets.UTF_8).length > MAX_BODY_BYTES) {
+            throw new IllegalArgumentException(
+                    "HTTP body is larger than " + MAX_BODY_BYTES + " bytes"
+            );
+        }
+
+        String mimeType = config.getOrDefault("contentType", "application/json")
+                .trim()
+                .toLowerCase(Locale.ROOT);
+
+        if (!BODY_CONTENT_TYPES.contains(mimeType)) {
+            throw new IllegalArgumentException(
+                    "Unsupported content type; use application/json or text/plain"
+            );
+        }
+
+        return new StringEntity(body, ContentType.create(mimeType, StandardCharsets.UTF_8));
     }
 }

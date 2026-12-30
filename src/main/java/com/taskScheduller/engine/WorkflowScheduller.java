@@ -2,10 +2,13 @@ package com.taskScheduller.engine;
 
 import com.taskScheduller.config.SchedulerProperties;
 import com.taskScheduller.domain.Execution;
+import com.taskScheduller.domain.ExecutionLog;
 import com.taskScheduller.domain.Workflow;
 import com.taskScheduller.domain.enums.ExecutionStatus;
+import com.taskScheduller.domain.enums.StepStatus;
 import com.taskScheduller.repository.ClaimedRun;
 import com.taskScheduller.repository.ExecutionRepository;
+import com.taskScheduller.repository.RecoveredRuns;
 import com.taskScheduller.repository.RunClaimStore;
 import com.taskScheduller.repository.WorkflowRepository;
 import jakarta.annotation.PreDestroy;
@@ -14,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -28,6 +32,13 @@ import java.util.concurrent.Semaphore;
  * only claims, dispatches and renews leases; the workflow steps run on the execution pool, so a slow
  * workflow does not delay the others. A semaphore caps how many claimed runs this instance holds, so it
  * never claims more work than it can start.
+ *
+ * <p>Recovery: before claiming new due runs, every poll takes back runs whose owner stopped renewing
+ * the lease (the instance crashed, was killed or lost the database). Such a run is executed again from
+ * its first step, up to {@code max-run-attempts} claims in total, and then marked {@code FAILED}. The
+ * semantics are at-least-once: a step can run twice, which is why HTTP actions send an idempotency key.
+ * Every write about a run goes through {@link RunClaimStore#startRun} and
+ * {@link RunClaimStore#completeRun}, which refuse it once the claim was lost.
  */
 @Component
 public class WorkflowScheduller {
@@ -143,8 +154,9 @@ public class WorkflowScheduller {
     }
 
     /**
-     * Claims as many due runs as there are free slots and dispatches them. A database error is logged
-     * and the next poll tries again: nothing was claimed, because the claim is one transaction.
+     * Takes back expired runs first, then claims as many due runs as there are free slots left, and
+     * dispatches them. A database error is logged and the next poll tries again: nothing was claimed,
+     * because each claim is one transaction.
      */
     private void pollOnce() {
         int slots = freeSlots.availablePermits();
@@ -153,10 +165,15 @@ public class WorkflowScheduller {
             return;
         }
 
-        List<ClaimedRun> claimed = List.of();
+        List<ClaimedRun> claimed = new ArrayList<>();
 
         try {
-            claimed = claims.claimDueRuns(properties.instanceId(), slots, properties.lease());
+            claimed.addAll(recoverExpired(slots));
+
+            if (claimed.size() < slots) {
+                claimed.addAll(claims.claimDueRuns(
+                        properties.instanceId(), slots - claimed.size(), properties.lease()));
+            }
         } catch (Exception e) {
             if (running) {
                 log.error("Failed to claim due runs; retrying in {}", properties.pollInterval(), e);
@@ -168,6 +185,23 @@ public class WorkflowScheduller {
         for (ClaimedRun run : claimed) {
             dispatch(run);
         }
+    }
+
+    private List<ClaimedRun> recoverExpired(int slots) {
+        RecoveredRuns recovered = claims.recoverExpiredRuns(
+                properties.instanceId(), slots, properties.lease(), properties.maxRunAttempts());
+
+        if (recovered.failed() > 0) {
+            log.warn("Marked {} scheduled runs as FAILED: their lease expired after {} attempts",
+                    recovered.failed(), properties.maxRunAttempts());
+        }
+
+        for (ClaimedRun run : recovered.reclaimed()) {
+            log.warn("Took over scheduled execution {} of workflow {} after its lease expired (attempt {} of {})",
+                    run.executionId(), run.workflowId(), run.attempt(), properties.maxRunAttempts());
+        }
+
+        return recovered.reclaimed();
     }
 
     private void dispatch(ClaimedRun run) {
@@ -187,36 +221,45 @@ public class WorkflowScheduller {
 
             Execution execution = toExecution(run);
             execution.markFailed();
-            saveQuietly(execution);
+            completeQuietly(run, execution);
         }
     }
 
     private void runClaimed(ClaimedRun run) {
-        Execution execution = toExecution(run);
-
         MDC.put(ExecutionMdc.WORKFLOW_ID, run.workflowId());
         MDC.put(ExecutionMdc.EXECUTION_ID, run.executionId());
 
+        Execution execution = toExecution(run);
+
         try {
+            execution = prepare(run);
+
             Optional<Workflow> workflow = workflowRepository.findById(run.workflowId());
 
             if (workflow.isEmpty()) {
                 log.error("Workflow {} of scheduled execution {} no longer exists",
                         run.workflowId(), run.executionId());
                 execution.markFailed();
-                saveQuietly(execution);
+                completeQuietly(run, execution);
+                return;
+            }
+
+            if (!claims.startRun(run, properties.instanceId())) {
+                log.warn("Scheduled execution {} of workflow {} was taken over before it started; skipping it",
+                        run.executionId(), run.workflowId());
                 return;
             }
 
             execution.markRunning();
-            executionRepository.save(execution);
 
             executor.execute(workflow.get(), execution);
 
-            executionRepository.save(execution);
-
-            log.info("Scheduled execution {} of workflow {} finished with status {}",
-                    execution.getId(), run.workflowId(), execution.getStatus());
+            if (claims.completeRun(run, properties.instanceId(), execution)) {
+                log.info("Scheduled execution {} of workflow {} finished with status {}",
+                        execution.getId(), run.workflowId(), execution.getStatus());
+            } else {
+                logLostClaim(run, execution);
+            }
 
         } catch (Exception e) {
             if (execution.getStatus() == ExecutionStatus.PENDING
@@ -227,12 +270,43 @@ public class WorkflowScheduller {
             log.error("Scheduled execution {} of workflow {} crashed",
                     execution.getId(), run.workflowId(), e);
 
-            saveQuietly(execution);
+            completeQuietly(run, execution);
 
         } finally {
             MDC.remove(ExecutionMdc.EXECUTION_ID);
             MDC.remove(ExecutionMdc.WORKFLOW_ID);
         }
+    }
+
+    /**
+     * The in-memory execution for a claimed run. A run taken over after a lease expired keeps the logs
+     * of its earlier attempts and gets one more line saying that it starts again from the first step.
+     */
+    private Execution prepare(ClaimedRun run) {
+        if (run.attempt() == 1) {
+            return toExecution(run);
+        }
+
+        List<ExecutionLog> logs = new ArrayList<>(executionRepository.findById(run.executionId())
+                .map(Execution::getLogs)
+                .orElse(List.of()));
+
+        logs.add(new ExecutionLog(
+                ExecutionLog.RECOVERY_STEP_ID,
+                ExecutionLog.RECOVERY_STEP_NAME,
+                StepStatus.RETRYING,
+                "Lease of the previous owner expired; running again from the first step on " + properties.instanceId(),
+                run.attempt()
+        ));
+
+        return Execution.restore(
+                run.executionId(),
+                run.workflowId(),
+                ExecutionStatus.PENDING,
+                run.startTime(),
+                null,
+                logs
+        );
     }
 
     private static Execution toExecution(ClaimedRun run) {
@@ -246,12 +320,20 @@ public class WorkflowScheduller {
         );
     }
 
-    private void saveQuietly(Execution execution) {
+    private void completeQuietly(ClaimedRun run, Execution execution) {
         try {
-            executionRepository.save(execution);
+            if (!claims.completeRun(run, properties.instanceId(), execution)) {
+                logLostClaim(run, execution);
+            }
         } catch (Exception e) {
             log.error("Failed to persist execution {} of workflow {}",
                     execution.getId(), execution.getWorkflowId(), e);
         }
+    }
+
+    private void logLostClaim(ClaimedRun run, Execution execution) {
+        log.warn("Lost the lease of scheduled execution {} of workflow {} (attempt {}); "
+                        + "another instance took it over, so the result {} was discarded",
+                run.executionId(), run.workflowId(), run.attempt(), execution.getStatus());
     }
 }

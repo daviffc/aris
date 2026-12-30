@@ -8,6 +8,13 @@ import java.util.Objects;
 
 public class ExecutionLog {
 
+    /**
+     * Step id and name of the log lines the scheduler writes about lease recovery: when a run is taken
+     * over after its owner stopped renewing the lease, and when recovery gives up on it.
+     */
+    public static final String RECOVERY_STEP_ID = "lease-recovery";
+    public static final String RECOVERY_STEP_NAME = "Lease recovery";
+
     private final String stepId;
     private final String stepName;
     private final StepStatus status;

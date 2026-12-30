@@ -2,14 +2,19 @@
 package com.taskScheduller.actions;
 
 import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.core5.http.ClassicHttpRequest;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -139,6 +144,61 @@ class HttpRequestExecutorTest {
         assertTrue(
                 dnsWasCalled.get(),
                 "The DNS resolver should have been called"
+        );
+    }
+
+    private static final URI TARGET = URI.create("https://example.com/hooks");
+
+    @Test
+    void requestOfAStep_carriesItsIdempotencyKey() {
+        ClassicHttpRequest request = HttpRequestExecutor.buildRequest(
+                "GET", TARGET, Map.of(), "execution-1:step-1");
+
+        assertEquals(
+                "execution-1:step-1",
+                request.getFirstHeader(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER).getValue()
+        );
+    }
+
+    @Test
+    void requestWithoutAStepContext_hasNoIdempotencyKey() {
+        ClassicHttpRequest request = HttpRequestExecutor.buildRequest(
+                "HEAD", TARGET, Map.of(), null);
+
+        assertEquals("HEAD", request.getMethod());
+        assertNull(request.getFirstHeader(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER));
+    }
+
+    @Test
+    void postSendsTheConfiguredBodyAsJsonByDefault() throws Exception {
+        ClassicHttpRequest request = HttpRequestExecutor.buildRequest(
+                "POST", TARGET, Map.of("body", "{\"invoice\":42}"), "execution-1:step-2");
+
+        assertEquals("POST", request.getMethod());
+        assertTrue(request.getEntity().getContentType().startsWith("application/json"));
+        assertEquals("{\"invoice\":42}", EntityUtils.toString(request.getEntity()));
+        assertEquals(
+                "execution-1:step-2",
+                request.getFirstHeader(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER).getValue()
+        );
+    }
+
+    @Test
+    void postRejectsBodiesAboveTheLimit() {
+        String body = "x".repeat(HttpRequestExecutor.MAX_BODY_BYTES + 1);
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> HttpRequestExecutor.buildRequest("POST", TARGET, Map.of("body", body), null)
+        );
+    }
+
+    @Test
+    void postRejectsContentTypesOtherThanJsonAndText() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> HttpRequestExecutor.buildRequest(
+                        "POST", TARGET, Map.of("contentType", "application/x-www-form-urlencoded"), null)
         );
     }
 }

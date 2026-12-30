@@ -1,11 +1,13 @@
 package com.taskScheduller.repository;
 
 import com.taskScheduller.domain.Execution;
+import com.taskScheduller.domain.ExecutionLog;
 import com.taskScheduller.domain.Step;
 import com.taskScheduller.domain.Trigger;
 import com.taskScheduller.domain.Workflow;
 import com.taskScheduller.domain.enums.ActionType;
 import com.taskScheduller.domain.enums.ExecutionStatus;
+import com.taskScheduller.domain.enums.StepStatus;
 import com.taskScheduller.domain.enums.TriggerType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -238,6 +240,187 @@ class JdbcRunClaimStoreIntegrationTest {
         assertThat(row.get("status")).isEqualTo("RUNNING");
         assertThat(row.get("owner_id")).isEqualTo("instance-a");
         assertThat(row.get("has_lease")).isEqualTo(true);
+    }
+
+    private void expireLease(String executionId) {
+        jdbcTemplate.update(
+                "UPDATE executions SET lease_expires_at = now() - INTERVAL '1 second' WHERE id = ?", executionId);
+    }
+
+    @Test
+    void recoverExpiredRuns_takesOverRunsWhoseLeaseExpired_andBumpsTheAttempt() {
+        saveCron("crashed", past(), true);
+        saveCron("alive", past(), true);
+        ClaimedRun crashed = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+        ClaimedRun alive = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+        jdbcTemplate.update("UPDATE executions SET status = 'RUNNING' WHERE id = ?", crashed.executionId());
+        expireLease(crashed.executionId());
+
+        RecoveredRuns recovered = claims.recoverExpiredRuns("instance-b", 10, LEASE, 3);
+
+        assertThat(recovered.failed()).isZero();
+        assertThat(recovered.reclaimed()).hasSize(1);
+        ClaimedRun takenOver = recovered.reclaimed().getFirst();
+        assertThat(takenOver.executionId()).isEqualTo(crashed.executionId());
+        assertThat(takenOver.workflowId()).isEqualTo(crashed.workflowId());
+        assertThat(takenOver.attempt()).isEqualTo(2);
+
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT status, owner_id, attempt FROM executions WHERE id = ?", crashed.executionId());
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        assertThat(row.get("owner_id")).isEqualTo("instance-b");
+        assertThat(row.get("attempt")).isEqualTo(2);
+        assertThat(leaseInFuture(crashed.executionId())).isTrue();
+
+        // A run whose lease is still valid belongs to a live instance and is left alone.
+        Map<String, Object> untouched = jdbcTemplate.queryForMap(
+                "SELECT owner_id, attempt FROM executions WHERE id = ?", alive.executionId());
+        assertThat(untouched.get("owner_id")).isEqualTo("instance-a");
+        assertThat(untouched.get("attempt")).isEqualTo(1);
+    }
+
+    @Test
+    void recoverExpiredRuns_failsRunsThatUsedAllAttempts_evenWithNoFreeSlot() {
+        saveCron("poison", past(), true);
+        ClaimedRun run = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+        jdbcTemplate.update("UPDATE executions SET attempt = 3 WHERE id = ?", run.executionId());
+        expireLease(run.executionId());
+
+        RecoveredRuns recovered = claims.recoverExpiredRuns("instance-b", 0, LEASE, 3);
+
+        assertThat(recovered.reclaimed()).isEmpty();
+        assertThat(recovered.failed()).isEqualTo(1);
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT status, owner_id, lease_expires_at IS NULL AS no_lease, end_time IS NOT NULL AS ended
+                FROM executions WHERE id = ?
+                """, run.executionId());
+        assertThat(row.get("status")).isEqualTo("FAILED");
+        assertThat(row.get("owner_id")).isNull();
+        assertThat(row.get("no_lease")).isEqualTo(true);
+        assertThat(row.get("ended")).isEqualTo(true);
+
+        Execution failed = executionRepository.findById(run.executionId()).orElseThrow();
+        assertThat(failed.getLogs()).hasSize(1);
+        ExecutionLog log = failed.getLogs().getFirst();
+        assertThat(log.getStepId()).isEqualTo(ExecutionLog.RECOVERY_STEP_ID);
+        assertThat(log.getStatus()).isEqualTo(StepStatus.FAILED);
+        assertThat(log.getAttemptNumber()).isEqualTo(3);
+    }
+
+    @Test
+    void recoverExpiredRuns_ignoresManualRunsAndFinishedRuns() {
+        Workflow manual = saveManual();
+        Execution manualRun = new Execution(manual.getId());
+        manualRun.markRunning();
+        executionRepository.save(manualRun);
+
+        saveCron("done", past(), true);
+        ClaimedRun done = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+        jdbcTemplate.update(
+                "UPDATE executions SET status = 'SUCCEEDED', lease_expires_at = now() - INTERVAL '1 minute' WHERE id = ?",
+                done.executionId());
+
+        RecoveredRuns recovered = claims.recoverExpiredRuns("instance-b", 10, LEASE, 1);
+
+        assertThat(recovered.reclaimed()).isEmpty();
+        assertThat(recovered.failed()).isZero();
+        assertThat(executionRepository.findById(manualRun.getId()).orElseThrow().getStatus())
+                .isEqualTo(ExecutionStatus.RUNNING);
+    }
+
+    @Test
+    void concurrentRecoveriesNeverTakeTheSameRunTwice() throws Exception {
+        int runs = 20;
+        for (int i = 0; i < runs; i++) {
+            saveCron("crashed-" + i, past(), true);
+        }
+        claims.claimDueRuns("dead-instance", runs, LEASE);
+        jdbcTemplate.update("UPDATE executions SET lease_expires_at = now() - INTERVAL '1 second'");
+
+        int instances = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(instances);
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<List<ClaimedRun>>> results = new ArrayList<>();
+
+        try {
+            for (int i = 0; i < instances; i++) {
+                String owner = "survivor-" + i;
+                Callable<List<ClaimedRun>> recoverer = () -> {
+                    go.await();
+                    List<ClaimedRun> mine = new ArrayList<>();
+                    for (int poll = 0; poll < 10; poll++) {
+                        mine.addAll(claims.recoverExpiredRuns(owner, 3, LEASE, 3).reclaimed());
+                    }
+                    return mine;
+                };
+                results.add(pool.submit(recoverer));
+            }
+
+            go.countDown();
+
+            List<ClaimedRun> all = new ArrayList<>();
+            for (Future<List<ClaimedRun>> result : results) {
+                all.addAll(result.get(60, TimeUnit.SECONDS));
+            }
+
+            Set<String> executionIds = new HashSet<>();
+            all.forEach(run -> executionIds.add(run.executionId()));
+
+            assertThat(all).hasSize(runs);
+            assertThat(executionIds).hasSize(runs);
+            assertThat(all).allMatch(run -> run.attempt() == 2);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void previousOwner_cannotStartOrCompleteARunThatWasTakenOver() {
+        saveCron("a", past(), true);
+        ClaimedRun first = claims.claimDueRuns("instance-a", 1, LEASE).getFirst();
+        assertThat(claims.startRun(first, "instance-a")).isTrue();
+        expireLease(first.executionId());
+
+        ClaimedRun second = claims.recoverExpiredRuns("instance-b", 1, LEASE, 3).reclaimed().getFirst();
+
+        // instance-a was only paused: it comes back and tries to record its result.
+        Execution stale = Execution.restore(
+                first.executionId(), first.workflowId(), ExecutionStatus.RUNNING, first.startTime(), null, List.of());
+        stale.markSucceeded();
+
+        assertThat(claims.startRun(first, "instance-a")).isFalse();
+        assertThat(claims.completeRun(first, "instance-a", stale)).isFalse();
+        // Same owner name but an old attempt is refused too: the attempt is the fencing token.
+        assertThat(claims.completeRun(first, "instance-b", stale)).isFalse();
+
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT status, owner_id FROM executions WHERE id = ?", first.executionId());
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        assertThat(row.get("owner_id")).isEqualTo("instance-b");
+
+        assertThat(claims.startRun(second, "instance-b")).isTrue();
+
+        Execution fresh = Execution.restore(
+                second.executionId(), second.workflowId(), ExecutionStatus.RUNNING, second.startTime(), null, List.of());
+        fresh.addLog(new ExecutionLog("step-1", "s", StepStatus.SUCCEEDED, "ok", 1));
+        fresh.markSucceeded();
+
+        assertThat(claims.completeRun(second, "instance-b", fresh)).isTrue();
+
+        Map<String, Object> finished = jdbcTemplate.queryForMap("""
+                SELECT status, owner_id, lease_expires_at IS NULL AS no_lease, end_time IS NOT NULL AS ended
+                FROM executions WHERE id = ?
+                """, first.executionId());
+        assertThat(finished.get("status")).isEqualTo("SUCCEEDED");
+        assertThat(finished.get("owner_id")).isNull();
+        assertThat(finished.get("no_lease")).isEqualTo(true);
+        assertThat(finished.get("ended")).isEqualTo(true);
+        assertThat(executionRepository.findById(first.executionId()).orElseThrow().getLogs()).hasSize(1);
+
+        // Completed runs are never renewed nor recovered again.
+        expireLease(first.executionId());
+        assertThat(claims.recoverExpiredRuns("instance-c", 10, LEASE, 3).reclaimed()).isEmpty();
     }
 
     private boolean leaseInFuture(String executionId) {

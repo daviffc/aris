@@ -16,6 +16,9 @@ import java.util.UUID;
  * @param lease             how long a claimed run belongs to this instance without a heartbeat
  * @param heartbeatInterval how often this instance renews the leases of its runs; shorter than the lease
  * @param maxConcurrentRuns scheduled runs this instance executes at the same time
+ * @param maxRunAttempts    how many times a scheduled run may be claimed in total; when its owner stops
+ *                          renewing the lease, another instance runs it again until this many attempts
+ *                          were made, and then marks it {@code FAILED}
  * @param instanceId        owner written on claimed runs; defaults to the host name plus a random suffix,
  *                          so a restarted process never renews the leases of its previous life
  */
@@ -26,6 +29,7 @@ public record SchedulerProperties(
         @DefaultValue("30s") Duration lease,
         @DefaultValue("10s") Duration heartbeatInterval,
         @DefaultValue("4") int maxConcurrentRuns,
+        @DefaultValue("3") int maxRunAttempts,
         String instanceId
 ) {
 
@@ -43,6 +47,10 @@ public record SchedulerProperties(
 
         if (maxConcurrentRuns <= 0) {
             throw new IllegalArgumentException("aris.scheduler.max-concurrent-runs must be positive");
+        }
+
+        if (maxRunAttempts <= 0) {
+            throw new IllegalArgumentException("aris.scheduler.max-run-attempts must be positive");
         }
 
         if (instanceId == null || instanceId.isBlank()) {
