@@ -30,6 +30,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-aris_local}
       SERVER_ADDRESS: 0.0.0.0
       SPRING_FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/demo
+      # Local demo only: SHA-256 of the keys demo-reader, demo-operator and demo-admin (see README).
+      # Set ARIS_API_KEYS in .env to replace them with your own keys.
+      ARIS_API_KEYS: ${ARIS_API_KEYS:-reader:READER:5d5e2faf3d78defb635c8428041aef27c0aad397ce67215275df82b10e5ba617,operator:OPERATOR:9437e87fae95c03d3778f2575bb18ce30e647e51d86a8c37963364e1fc4f374e,admin:ADMIN:cce7a2cf1ae045989cfc914fb95a41526f167a838b3c7d33745143614abace7c}
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
 

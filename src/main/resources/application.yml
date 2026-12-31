@@ -13,7 +13,15 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  autoconfigure:
+    # Clients authenticate with API keys (see SecurityConfig); no generated user and password.
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+
 aris:
+  security:
+    # Comma-separated name:ROLE:sha256-of-key entries, roles READER, OPERATOR or ADMIN (see ApiKeyRegistry).
+    # Empty means every endpoint except /build-info answers 401.
+    api-keys: ${ARIS_API_KEYS:}
   http-actions:
     enabled: ${ARIS_HTTP_ACTIONS_ENABLED:false}
     allowed-hosts: ${ARIS_HTTP_ALLOWED_HOSTS:}

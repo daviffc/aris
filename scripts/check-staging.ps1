@@ -17,7 +17,7 @@ Start-Transcript -Path $logFile -Append | Out-Null
 
 $registryImage = "ghcr.io/daviffc/aris-taskscheduller"
 $stagingTag = "${registryImage}:staging"
-$healthUrl = "http://127.0.0.1:8081/workflows"
+$healthUrl = "http://127.0.0.1:8081/build-info"
 
 $composeArgs = @(
     "compose",

@@ -17,6 +17,10 @@ Its architecture separates HTTP request handling, application services, workflow
 
 Request DTOs use Jakarta Bean Validation for input constraints.
 
+### Security
+
+Requests pass through Spring Security before reaching a controller. `ApiKeyAuthenticationFilter` reads the `X-API-Key` header and asks `ApiKeyRegistry` for the owner of the key; the registry compares the SHA-256 of the presented key with every configured hash in constant time. A known key marks the request as authenticated with the key's role (`ApiRole`: `READER`, `OPERATOR`, `ADMIN`, each including the lower ones). `SecurityConfig` maps every route to the lowest role it needs and denies any route it does not list. `JsonSecurityErrorHandler` answers `401` (no valid key) and `403` (role too low) with the same `{"error": "..."}` body as `ApiExceptionHandler`. Sessions are stateless and no cookie is issued.
+
 ### Application Service
 
 `WorkflowService` coordinates workflow creation, persistence and manual execution submission. Saving a CRON workflow is enough to schedule it.
