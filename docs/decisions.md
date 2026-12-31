@@ -154,3 +154,27 @@ Every write about a claimed run is fenced: `startRun` and `completeRun` only upd
 - Keys do not expire and are rotated by editing `ARIS_API_KEYS` and restarting; to rotate without downtime, add the new key, move the client, then remove the old one.
 - There is no per-key rate limit; Aris is meant to sit behind a private network or a gateway that limits traffic.
 - The key name is not yet written to the logs or to the execution record, so the audit trail does not show who triggered a run.
+
+## 11. Observability with Micrometer observations, Actuator and OTLP
+
+**Decision:** `WorkflowExecutor` wraps each execution and each step in a Micrometer `Observation` (`aris.execution`, `aris.step`). Spring Boot Actuator turns every observation into a timer and, through `micrometer-tracing-bridge-otel`, into an OpenTelemetry span. Metrics are served in Prometheus format at `/actuator/prometheus` (`READER` key); spans go over OTLP when `MANAGEMENT_OTLP_TRACING_ENDPOINT` is set. `/actuator/health` and its liveness and readiness groups are public and show statuses without details. HTTP actions write the `traceparent` header of the step span through `TraceHeaders`.
+
+**Why:**
+- One instrumentation point gives both signals: the timer and the span of a step start and stop together, with the same tags, so a slow step in a dashboard has a trace with the same name.
+- Tags are low-cardinality on purpose (`outcome`, `action`). Workflow, execution and step ids go to the span only; as metric tags they would create one time series per execution and grow Prometheus memory without bound. A unit test checks that.
+- A scheduler's failures are mostly silent: a step that keeps retrying, a run that takes longer every day. `aris_step_retry_total` and the duration histograms make those visible without reading logs.
+- Several instances share the work (decision 3), so one execution can be claimed, recovered and retried on different machines. A trace id in every log line, plus the execution id in the MDC, is how one run is followed across them.
+- Health is public because load balancers and container probes do not send keys, but it shows no details: the database URL or disk paths would help an attacker more than an operator. Every other actuator endpoint stays closed (`denyAll`), and only `health` and `prometheus` are exposed at all.
+- OTLP is the vendor-neutral protocol: the same configuration works with an OpenTelemetry Collector, Jaeger, Grafana Tempo or a hosted backend.
+
+**Rejected alternatives:**
+- *Separate `MeterRegistry` counters and a manual tracer:* two APIs to keep in sync at every point, for the same information.
+- *OpenTelemetry Java agent:* instruments more libraries with no code, but it is a second JVM argument to ship, hides what is measured, and the step-level spans would still need code.
+- *Workflow id as a metric tag:* per-workflow dashboards would be convenient, but the number of workflows is unbounded. Per-workflow analysis belongs in traces or in the `executions` table.
+- *Management endpoints on a separate port:* common in Kubernetes, but it adds a second port to the Docker setup and the README; one port with role checks covers the same need here.
+- *Zipkin exporter:* simpler to run locally, but tied to one backend.
+
+**Limits:**
+- No Prometheus, Grafana or collector is bundled; the endpoints are ready, the stack around them is not.
+- Spans of the polling loop itself (claim, renew, recover) are not recorded; only executions, steps and API requests are. A slow claim query shows in the HikariCP and JDBC metrics, not in a trace.
+- With sampling at `1.0` every execution is traced; a busy installation should lower `ARIS_TRACING_SAMPLING_PROBABILITY`.

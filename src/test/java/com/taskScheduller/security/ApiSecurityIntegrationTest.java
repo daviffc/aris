@@ -3,6 +3,7 @@ package com.taskScheduller.security;
 import com.taskScheduller.repository.WorkflowRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -25,10 +26,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Runs the real security filter chain, controllers and PostgreSQL. Each role is checked on the
  * routes it may call and, more importantly, on the ones it may not.
+ *
+ * <p>{@code @AutoConfigureObservability} turns on the Prometheus registry and tracing, which Spring
+ * Boot switches off in tests by default, so the actuator routes behave as in production.
  */
 @Testcontainers
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 class ApiSecurityIntegrationTest {
 
     private static final String READER_KEY = "reader-key-for-integration-tests";
@@ -139,6 +144,46 @@ class ApiSecurityIntegrationTest {
     void routesThatAreNotListedAreDeniedEvenForAdmin() throws Exception {
         expectForbidden(mvc.perform(delete(DEMO_WORKFLOW).header(ApiKeyAuthenticationFilter.HEADER, ADMIN_KEY)));
         expectUnauthorized(mvc.perform(delete(DEMO_WORKFLOW)));
+    }
+
+    @Test
+    void healthAndProbesArePublic_andShowNoDetails() throws Exception {
+        mvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components.db.status").value("UP"))
+                .andExpect(jsonPath("$.components.db.details").doesNotExist());
+        mvc.perform(get("/actuator/health/liveness"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/actuator/health/readiness"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void metricsNeedAKey_andExposeExecutionTimers() throws Exception {
+        expectUnauthorized(mvc.perform(get("/actuator/prometheus")));
+
+        mvc.perform(post(DEMO_WORKFLOW + "/executions").header(ApiKeyAuthenticationFilter.HEADER, OPERATOR_KEY))
+                .andExpect(status().isAccepted());
+
+        // The run is asynchronous: scrape until its timer shows up, as Prometheus would.
+        String scrape = "";
+        for (int i = 0; i < 50 && !scrape.contains("aris_execution_seconds_count"); i++) {
+            Thread.sleep(200);
+            scrape = mvc.perform(get("/actuator/prometheus").header(ApiKeyAuthenticationFilter.HEADER, READER_KEY))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+        }
+
+        assertThat(scrape).contains("aris_execution_seconds_count");
+        assertThat(scrape).contains("aris_step_seconds_count");
+        assertThat(scrape).doesNotContain("aris_execution_id");
+    }
+
+    @Test
+    void otherActuatorEndpointsAreDenied() throws Exception {
+        expectForbidden(mvc.perform(get("/actuator/env").header(ApiKeyAuthenticationFilter.HEADER, ADMIN_KEY)));
+        expectUnauthorized(mvc.perform(get("/actuator/env")));
     }
 
     private static MockHttpServletRequestBuilder createWorkflow() {

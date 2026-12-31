@@ -20,8 +20,11 @@ import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
 
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -44,6 +47,9 @@ import java.util.stream.Collectors;
  * a failure, and a scheduled run is executed again when its instance dies (at-least-once). The key is
  * the same in all those cases, so a receiver that stores it can apply the effect of a {@code POST}
  * once.
+ *
+ * <p>When tracing is on, the request also carries the W3C {@code traceparent} header of the step's
+ * span (see {@link TraceHeaders}), so the receiver's spans join the execution's trace.
  */
 @Component
 public class HttpRequestExecutor implements ActionExecutor {
@@ -60,18 +66,34 @@ public class HttpRequestExecutor implements ActionExecutor {
     private final boolean enabled;
     private final Set<String> allowedHosts;
     private final DnsResolver dnsResolver;
+    private final TraceHeaders traceHeaders;
+
+    public HttpRequestExecutor(boolean enabled, String hosts) {
+        this(enabled, hosts, new PublicAddressDnsResolver(), TraceHeaders.NONE);
+    }
 
     @Autowired
     public HttpRequestExecutor(
             @Value("${aris.http-actions.enabled:false}") boolean enabled,
-            @Value("${aris.http-actions.allowed-hosts:}") String hosts) {
-        this(enabled, hosts, new PublicAddressDnsResolver());
+            @Value("${aris.http-actions.allowed-hosts:}") String hosts,
+            ObjectProvider<Tracer> tracer,
+            ObjectProvider<Propagator> propagator) {
+        this(enabled, hosts, new PublicAddressDnsResolver(),
+                TraceHeaders.of(tracer.getIfAvailable(), propagator.getIfAvailable()));
     }
 
     HttpRequestExecutor(
             boolean enabled,
             String hosts,
             DnsResolver dnsResolver) {
+        this(enabled, hosts, dnsResolver, TraceHeaders.NONE);
+    }
+
+    HttpRequestExecutor(
+            boolean enabled,
+            String hosts,
+            DnsResolver dnsResolver,
+            TraceHeaders traceHeaders) {
         this.enabled = enabled;
         this.allowedHosts = Arrays.stream(hosts.split(","))
                 .map(String::trim)
@@ -79,6 +101,7 @@ public class HttpRequestExecutor implements ActionExecutor {
                 .filter(host -> !host.isEmpty())
                 .collect(Collectors.toUnmodifiableSet());
         this.dnsResolver = dnsResolver;
+        this.traceHeaders = traceHeaders;
     }
 
     @Override
@@ -135,7 +158,7 @@ public class HttpRequestExecutor implements ActionExecutor {
                 .trim()
                 .toUpperCase(Locale.ROOT);
 
-        ClassicHttpRequest request = buildRequest(method, uri, config, idempotencyKey);
+        ClassicHttpRequest request = buildRequest(method, uri, config, idempotencyKey, traceHeaders);
 
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
                 .setConnectTimeout(Timeout.ofSeconds(5))
@@ -183,6 +206,19 @@ public class HttpRequestExecutor implements ActionExecutor {
             URI uri,
             Map<String, String> config,
             String idempotencyKey) {
+        return buildRequest(method, uri, config, idempotencyKey, TraceHeaders.NONE);
+    }
+
+    /**
+     * Same as {@link #buildRequest(String, URI, Map, String)}, plus the trace headers. They are written
+     * first, so they can never replace the {@code Idempotency-Key}.
+     */
+    static ClassicHttpRequest buildRequest(
+            String method,
+            URI uri,
+            Map<String, String> config,
+            String idempotencyKey,
+            TraceHeaders traceHeaders) {
 
         ClassicHttpRequest request = switch (method) {
             case "GET" -> new HttpGet(uri);
@@ -194,6 +230,8 @@ public class HttpRequestExecutor implements ActionExecutor {
             }
             default -> throw new IllegalArgumentException("Unsupported HTTP method");
         };
+
+        traceHeaders.inject(request::setHeader);
 
         if (idempotencyKey != null) {
             request.setHeader(IDEMPOTENCY_KEY_HEADER, idempotencyKey);

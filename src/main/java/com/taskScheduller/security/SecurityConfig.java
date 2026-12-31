@@ -20,6 +20,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  *
  * <pre>
  * GET  /build-info                  public (deployment checks)
+ * GET  /actuator/health/**          public (load balancer and container probes; no details)
+ * GET  /actuator/prometheus         READER (metrics scraper sends a READER key)
  * GET  /workflows, /workflows/{id}  READER
  * GET  /executions/{id}             READER
  * POST /workflows/{id}/executions   OPERATOR
@@ -40,7 +42,7 @@ public class SecurityConfig {
     ApiKeyRegistry apiKeyRegistry(@Value("${aris.security.api-keys:}") String config) {
         ApiKeyRegistry registry = ApiKeyRegistry.parse(config);
         if (registry.isEmpty()) {
-            log.warn("No API keys configured (ARIS_API_KEYS): every endpoint except /build-info answers 401");
+            log.warn("No API keys configured (ARIS_API_KEYS): every endpoint except /build-info and /actuator/health answers 401");
         } else {
             log.info("Loaded {} API key(s)", registry.size());
         }
@@ -64,6 +66,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/build-info").permitAll()
                         .requestMatchers("/error").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/actuator/prometheus")
+                        .hasRole(ApiRole.READER.name())
                         .requestMatchers(HttpMethod.GET, "/workflows", "/workflows/*", "/executions/*")
                         .hasRole(ApiRole.READER.name())
                         .requestMatchers(HttpMethod.POST, "/workflows/*/executions")

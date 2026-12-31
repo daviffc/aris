@@ -152,11 +152,13 @@ Scheduled runs are claimed in PostgreSQL by one instance with a lease that it re
 
 ## Authentication
 
-Every endpoint except `GET /build-info` requires an API key in the `X-API-Key` header. Each key has one role, and each role includes the ones below it:
+Every endpoint except `GET /build-info` and the health checks requires an API key in the `X-API-Key` header. Each key has one role, and each role includes the ones below it:
 
 | Route | Lowest role |
 |---|---|
 | `GET /build-info` | public |
+| `GET /actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` | public (statuses only, no details) |
+| `GET /actuator/prometheus` | `READER` |
 | `GET /workflows`, `GET /workflows/{id}`, `GET /executions/{id}` | `READER` |
 | `POST /workflows/{id}/executions` | `OPERATOR` |
 | `POST /workflows` (a workflow can call external hosts) | `ADMIN` |
@@ -175,6 +177,23 @@ printf %s "$KEY" | sha256sum            # put this hash in ARIS_API_KEYS
 In PowerShell: `$k = -join ((1..32) | % { '{0:x2}' -f (Get-Random -Max 256) })`, then `(Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($k)))).Hash.ToLower()`.
 
 A malformed entry stops the application at startup. With no keys configured, every protected route answers `401`. The Docker Compose demo ships keys `demo-reader`, `demo-operator` and `demo-admin`; they are for a local machine only. See [decision 10](docs/decisions.md#10-api-keys-with-three-roles-instead-of-users-and-passwords).
+
+## Observability
+
+- **Health:** `GET /actuator/health` reports `UP` or `DOWN` with the status of each component (`db`, `diskSpace`) and no details. `/actuator/health/liveness` and `/actuator/health/readiness` are the container probes; readiness includes the database.
+- **Metrics:** `GET /actuator/prometheus` (needs a `READER` key) serves Micrometer metrics in Prometheus format: JVM, HTTP server, connection pool, and the Aris ones below. Every series has the tag `application="aris"`.
+
+  | Metric | Tags | Meaning |
+  |---|---|---|
+  | `aris_execution_seconds` | `outcome` (`succeeded`, `failed`, `cancelled`) | duration of each execution |
+  | `aris_step_seconds` | `action`, `outcome` | duration of each step, retries included |
+  | `aris_step_retry_total` | `action` | retries scheduled after a failed attempt |
+
+  Prometheus 3 sends the key with `http_headers: { X-API-Key: { secrets: [<reader key>] } }` in the scrape config.
+- **Traces:** each execution is an OpenTelemetry span with one child span per step, carrying the workflow, execution and step ids. HTTP requests to the API get their own spans, and HTTP actions send the W3C `traceparent` header so the receiver can continue the trace. Spans are exported over OTLP when `MANAGEMENT_OTLP_TRACING_ENDPOINT` is set (for example `http://localhost:4318/v1/traces` for an OpenTelemetry Collector or Jaeger); `ARIS_TRACING_SAMPLING_PROBABILITY` (default `1.0`) sets the sampled fraction.
+- **Logs:** with tracing on, every line written inside a span carries its trace and span ids, and lines written during an execution also carry the workflow and execution ids, so a log line leads to its trace and back.
+
+See [decision 11](docs/decisions.md#11-observability-with-micrometer-observations-actuator-and-otlp).
 
 ## Requirements
 
@@ -348,14 +367,14 @@ Aris is a personal engineering and learning project. It is not a production-read
 
 Current limitations include:
 
-- No authentication or authorization for REST endpoints
-- Intended for trusted local development and testing
+- API keys do not expire and have no per-key rate limit (see [decision 10](docs/decisions.md#10-api-keys-with-three-roles-instead-of-users-and-passwords))
+- Intended for a private network, not the public internet
 - HTTP actions disabled by default
 - HTTP action allowlisting is not a complete SSRF defense
 - Scheduled runs are at-least-once: a run whose instance dies is executed again from its first step, so receivers of HTTP actions should honour the `Idempotency-Key` header
 - Manual runs are not recovered: if their instance dies, they stay `RUNNING`
 - Cron expressions have second precision but runs start on the next poll (1 s by default), and missed slots are not replayed
-- No production cloud infrastructure or centralized monitoring
+- No production cloud infrastructure; metrics and traces are exposed, but no Prometheus, Grafana or collector is bundled
 
 Do not expose the REST API directly to the public internet.
 
