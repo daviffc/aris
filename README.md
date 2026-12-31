@@ -22,15 +22,21 @@ docker compose up --build
 
 The stack starts PostgreSQL and the API on `http://127.0.0.1:8080`, and seeds a demo workflow called `demo-hello`.
 
+The demo stack accepts three local-only API keys, one per role (see [Authentication](#authentication)):
+
 ```bash
+READER=demo-reader
+OPERATOR=demo-operator
+
 # list workflows
-curl -s http://127.0.0.1:8080/workflows
+curl -s -H "X-API-Key: $READER" http://127.0.0.1:8080/workflows
 
 # trigger the demo workflow
-curl -s -X POST http://127.0.0.1:8080/workflows/00000000-0000-4000-8000-000000000001/executions
+curl -s -X POST -H "X-API-Key: $OPERATOR" \
+  http://127.0.0.1:8080/workflows/00000000-0000-4000-8000-000000000001/executions
 
 # follow the execution, including the log of every step attempt
-curl -s http://127.0.0.1:8080/executions/<execution-id>
+curl -s -H "X-API-Key: $READER" http://127.0.0.1:8080/executions/<execution-id>
 ```
 
 Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
@@ -38,6 +44,7 @@ Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
 ## Features
 
 - REST API for creating and retrieving workflows
+- API key authentication with reader, operator and admin roles; routes not listed are denied
 - Manual triggers, fixed-interval schedules and cron expressions with a time zone
 - Ordered workflow steps
 - Retries per step with exponential backoff and jitter (capped)
@@ -58,7 +65,7 @@ Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
 |---|---|
 | Language | Java 21 |
 | Framework | Spring Boot 3.5 |
-| API | Spring Web, Bean Validation |
+| API | Spring Web, Bean Validation, Spring Security (API keys) |
 | Persistence | Spring JDBC, PostgreSQL 16 |
 | Migrations | Flyway |
 | Testing | JUnit 5, Spring Boot Test, Testcontainers |
@@ -143,6 +150,32 @@ Step execution supports retries and records the outcome of each attempt. Retry *
 
 Scheduled runs are claimed in PostgreSQL by one instance with a lease that it renews while the run is in progress. If that instance dies, another one takes the run back when the lease expires and runs it again from the first step, up to `aris.scheduler.max-run-attempts` (3) times, and then marks it `FAILED`. Delivery is at-least-once: HTTP actions send an `Idempotency-Key` header (`<execution id>:<step id>`) so the receiver can ignore repeats. See [decision 8](docs/decisions.md#8-recovery-of-expired-leases-at-least-once-fenced-by-the-attempt-number).
 
+## Authentication
+
+Every endpoint except `GET /build-info` requires an API key in the `X-API-Key` header. Each key has one role, and each role includes the ones below it:
+
+| Route | Lowest role |
+|---|---|
+| `GET /build-info` | public |
+| `GET /workflows`, `GET /workflows/{id}`, `GET /executions/{id}` | `READER` |
+| `POST /workflows/{id}/executions` | `OPERATOR` |
+| `POST /workflows` (a workflow can call external hosts) | `ADMIN` |
+| anything else | denied |
+
+A missing or unknown key gets `401`; a key whose role is too low gets `403`. Both return `{"error": "..."}`.
+
+Keys are configured with `ARIS_API_KEYS`, as comma-separated `name:ROLE:sha256-of-key` entries. Only the SHA-256 of each key is stored, so the environment never holds a usable key:
+
+```bash
+KEY="$(openssl rand -hex 32)"           # give this to the client
+printf %s "$KEY" | sha256sum            # put this hash in ARIS_API_KEYS
+# ARIS_API_KEYS=ci-bot:OPERATOR:<hash>,dashboard:READER:<hash>
+```
+
+In PowerShell: `$k = -join ((1..32) | % { '{0:x2}' -f (Get-Random -Max 256) })`, then `(Get-FileHash -Algorithm SHA256 -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($k)))).Hash.ToLower()`.
+
+A malformed entry stops the application at startup. With no keys configured, every protected route answers `401`. The Docker Compose demo ships keys `demo-reader`, `demo-operator` and `demo-admin`; they are for a local machine only. See [decision 10](docs/decisions.md#10-api-keys-with-three-roles-instead-of-users-and-passwords).
+
 ## Requirements
 
 - Java 21
@@ -208,10 +241,17 @@ Flyway automatically applies the database migrations during startup.
 
 ## API Examples
 
+The examples read the key from `ARIS_KEY`. Creating a workflow needs an `ADMIN` key, triggering one an `OPERATOR` key, and reading a `READER` key.
+
+```bash
+export ARIS_KEY=demo-admin   # local demo key; use your own outside the demo
+```
+
 ### Create a workflow
 
 ```bash
 curl -i -X POST http://127.0.0.1:8080/workflows \
+  -H "X-API-Key: $ARIS_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "Example workflow",
@@ -236,19 +276,19 @@ The response contains the workflow ID.
 ### List workflows
 
 ```bash
-curl http://127.0.0.1:8080/workflows
+curl -H "X-API-Key: $ARIS_KEY" http://127.0.0.1:8080/workflows
 ```
 
 ### Retrieve a workflow
 
 ```bash
-curl http://127.0.0.1:8080/workflows/WORKFLOW_ID
+curl -H "X-API-Key: $ARIS_KEY" http://127.0.0.1:8080/workflows/WORKFLOW_ID
 ```
 
 ### Trigger a manual execution
 
 ```bash
-curl -i -X POST \
+curl -i -X POST -H "X-API-Key: $ARIS_KEY" \
   http://127.0.0.1:8080/workflows/WORKFLOW_ID/executions
 ```
 
@@ -257,7 +297,7 @@ The API returns HTTP 202 with the execution ID.
 ### Retrieve an execution
 
 ```bash
-curl http://127.0.0.1:8080/executions/EXECUTION_ID
+curl -H "X-API-Key: $ARIS_KEY" http://127.0.0.1:8080/executions/EXECUTION_ID
 ```
 
 ### Identify the deployed version
@@ -266,7 +306,7 @@ curl http://127.0.0.1:8080/executions/EXECUTION_ID
 curl http://127.0.0.1:8080/build-info
 ```
 
-The build information endpoint exposes the application name and the Git commit embedded during the Docker image build.
+The build information endpoint exposes the application name and the Git commit embedded during the Docker image build. It needs no key, so deployment smoke tests use it.
 
 ## Automated Testing
 

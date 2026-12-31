@@ -35,6 +35,8 @@ services:
       SERVER_ADRESS: "0.0.0.0"
       SERVER_PORT: "8080"
       ARIS_HTTP_ACTION_ENABLED: "false"
+      # name:ROLE:sha256 entries; empty means every endpoint except /build-info answers 401.
+      ARIS_API_KEYS: ${STAGING_ARIS_API_KEYS:-}
 
     depends_on:
       db:

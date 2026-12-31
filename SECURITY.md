@@ -11,6 +11,7 @@ It has not been hardened or audited for public internet deployment.
 
 ## Current Security Controls
 
+- API key authentication on every endpoint except `/build-info`, with reader, operator and admin roles; keys stored only as SHA-256 hashes; unlisted routes denied
 - Environment-based database credentials
 - Localhost-only HTTP binding by default
 - Localhost-only Docker port publishing in staging
@@ -22,13 +23,13 @@ It has not been hardened or audited for public internet deployment.
 
 ## Known Limitations
 
-The REST API currently does not implement authentication or authorization.
+API keys do not expire and there is no per-key rate limiting.
 
 The application is not intended to accept untrusted workflow definitions.
 
 HTTP host allowlisting is not a replacement for network-level SSRF protection.
 
-The scheduler is designed for single-instance execution and does not implement distributed coordination.
+Several instances coordinate scheduled runs through PostgreSQL leases; manual runs have no lease, so a manual run whose instance dies stays `RUNNING`.
 
 ## Reporting Vulnerabilities
 
@@ -40,4 +41,4 @@ Do not disclose working exploits or credentials in public issues.
 
 Do not expose Aris directly to the public internet.
 
-Any production-oriented deployment would require additional authentication, authorization, network isolation, rate limiting, execution limits, monitoring, and security testing.
+Any production-oriented deployment would require TLS in front of the API, key rotation, network isolation, rate limiting, execution limits, monitoring, and security testing.

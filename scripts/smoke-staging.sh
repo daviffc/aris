@@ -3,7 +3,8 @@
 
 set -euo pipefail
 
-URL="http://127.0.0.1:8081/workflows"
+# Public endpoint: the smoke test needs no API key.
+URL="http://127.0.0.1:8081/build-info"
 
 for attempt in {1..30}; do
     if curl --fail --silent --show-error \

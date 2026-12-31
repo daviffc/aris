@@ -131,3 +131,26 @@ Every write about a claimed run is fenced: `startRun` and `completeRun` only upd
 **Limits:**
 - Precision is the poll interval (1 s by default): a run starts up to one poll after its slot.
 - Five-field Unix expressions (`30 9 * * 1-5`) are rejected with a message showing the six-field form instead of being guessed.
+
+## 10. API keys with three roles instead of users and passwords
+
+**Decision:** every endpoint except `GET /build-info` requires an `X-API-Key` header. `ARIS_API_KEYS` lists `name:ROLE:sha256-of-key` entries; `ApiKeyRegistry` hashes the presented key and compares it with every configured hash using `MessageDigest.isEqual`. Roles are `READER` (read workflows and executions), `OPERATOR` (also trigger executions) and `ADMIN` (also create workflows). `ApiRole.authorities()` gives each role the authorities of the roles below it, so a URL rule names only the lowest role. `SecurityConfig` ends with `anyRequest().denyAll()`.
+
+**Why:**
+- The callers are programs: scripts, CI jobs, the planned MCP server (`aris-mcp`) and a future dashboard. A header with a long random key is what they can send; a login form or an OAuth flow would add a server and screens that no caller needs.
+- Only the hash is configured, so a leaked `.env`, a `docker inspect` or a log line does not give a working key. Keys are 32 random bytes, so a plain SHA-256 cannot be brute-forced; a slow password hash (bcrypt) would only cost time on every request.
+- Creating a workflow is `ADMIN` because a workflow can make HTTP calls to allowlisted hosts; triggering an existing one is lower risk, so a CI job can hold an `OPERATOR` key without being able to define new calls.
+- Deny by default: a new endpoint answers `403` until it is added to the rules, instead of being open by accident.
+- A malformed entry stops the application at startup. Silently skipping it would lock a client out with no clue why.
+- Errors use the same `{"error": "..."}` body as the rest of the API, so a client or an agent parses one shape.
+
+**Rejected alternatives:**
+- *HTTP Basic with users in the database:* passwords chosen by people are weak, and storing them needs bcrypt, user management endpoints and a migration, for callers that are not people.
+- *JWT from an identity provider (Keycloak, Auth0):* the right choice when people log in or many services share identities; here it would add a server to run and token validation to explain, with no caller that needs it.
+- *Method security (`@PreAuthorize` on each controller method):* keeps the rule next to the code, but the whole policy is six routes; one table in `SecurityConfig` is easier to review and to test.
+- *`RoleHierarchy` bean:* Spring Security can expand roles itself, but an explicit list in `ApiRole` is visible in one place and has a unit test.
+
+**Limits:**
+- Keys do not expire and are rotated by editing `ARIS_API_KEYS` and restarting; to rotate without downtime, add the new key, move the client, then remove the old one.
+- There is no per-key rate limit; Aris is meant to sit behind a private network or a gateway that limits traffic.
+- The key name is not yet written to the logs or to the execution record, so the audit trail does not show who triggered a run.
