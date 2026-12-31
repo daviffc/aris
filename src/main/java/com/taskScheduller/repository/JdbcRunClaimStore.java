@@ -2,6 +2,7 @@ package com.taskScheduller.repository;
 
 import com.taskScheduller.domain.Execution;
 import com.taskScheduller.domain.ExecutionLog;
+import com.taskScheduller.domain.Trigger;
 import com.taskScheduller.domain.enums.ExecutionStatus;
 import com.taskScheduller.domain.enums.StepStatus;
 import com.taskScheduller.domain.enums.TriggerType;
@@ -11,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -53,7 +55,7 @@ public class JdbcRunClaimStore implements RunClaimStore {
 
         List<DueWorkflow> due = jdbcTemplate.query(
                 """
-                SELECT id, interval_seconds
+                SELECT id, interval_seconds, cron_expression, cron_zone, now() AS db_now
                 FROM workflows
                 WHERE enabled = TRUE
                   AND trigger_type = ?
@@ -62,7 +64,17 @@ public class JdbcRunClaimStore implements RunClaimStore {
                 LIMIT ?
                 FOR UPDATE SKIP LOCKED
                 """,
-                (rs, rowNum) -> new DueWorkflow(rs.getString("id"), rs.getLong("interval_seconds")),
+                (rs, rowNum) -> new DueWorkflow(
+                        rs.getString("id"),
+                        Trigger.restore(
+                                TriggerType.CRON,
+                                rs.getLong("interval_seconds"),
+                                rs.getString("cron_expression"),
+                                rs.getString("cron_zone"),
+                                rs.getTimestamp("db_now").toInstant()
+                        ),
+                        rs.getTimestamp("db_now").toInstant()
+                ),
                 TriggerType.CRON.name(),
                 limit
         );
@@ -70,9 +82,12 @@ public class JdbcRunClaimStore implements RunClaimStore {
         List<ClaimedRun> claimed = new ArrayList<>(due.size());
 
         for (DueWorkflow workflow : due) {
+            // The next slot is computed from the database clock, never from this instance's clock.
+            // Slots missed while no instance was running are not replayed one by one: the workflow
+            // runs once now and then follows its schedule again.
             jdbcTemplate.update(
-                    "UPDATE workflows SET next_run_time = now() + CAST(? AS DOUBLE PRECISION) * INTERVAL '1 second' WHERE id = ?",
-                    workflow.intervalSeconds(),
+                    "UPDATE workflows SET next_run_time = ? WHERE id = ?",
+                    Timestamp.from(workflow.trigger().nextRunAfter(workflow.databaseNow())),
                     workflow.id()
             );
 
@@ -285,6 +300,6 @@ public class JdbcRunClaimStore implements RunClaimStore {
     private record ExhaustedRun(String id, int attempt) {
     }
 
-    private record DueWorkflow(String id, long intervalSeconds) {
+    private record DueWorkflow(String id, Trigger trigger, Instant databaseNow) {
     }
 }

@@ -112,3 +112,22 @@ Every write about a claimed run is fenced: `startRun` and `completeRun` only upd
 - Manual runs have no owner and no lease, so a manual run whose instance dies stays `RUNNING`. Giving them a lease would require the API-only instances (scheduler disabled) to send heartbeats too.
 - A run is detected as orphaned only after the lease expires (30 s by default) plus one poll.
 - Step logs are written when a run completes, so an attempt that crashed leaves no step logs. The attempt that takes over records a `lease-recovery` line and then its own steps.
+
+## 9. Cron expressions next to the interval schedule
+
+**Decision:** a `CRON` trigger has exactly one schedule: `interval_seconds > 0`, or a `cron_expression` with a `cron_zone` and `interval_seconds = 0`. Expressions are parsed with Spring's `CronExpression` (six fields, second precision, macros such as `@daily`). `Trigger.nextRunAfter` is the only place that computes the next slot, and `JdbcRunClaimStore` calls it with the database clock (`now()` read in the claim query), so interval and cron workflows go through the same claim path. A `CHECK` constraint (`chk_workflow_schedule`, migration V4) rejects rows that mix both schedules or have neither.
+
+**Why:**
+- The interval API keeps working unchanged; existing rows are valid under the new constraint.
+- Spring's parser is already on the classpath (`spring-context`), handles day-of-week ranges, `L`, `W`, `#` and daylight-saving changes through `ZonedDateTime`, and is the same syntax as `@Scheduled`.
+- The zone is stored per workflow because "9:30 on weekdays" means a different instant in São Paulo and in UTC, and only the zone, not a fixed offset, follows daylight saving.
+- Invalid expressions, unknown zones and expressions that never match (such as 30 February) fail at creation with `400`, never later inside the claim transaction.
+
+**Rejected alternatives:**
+- *cron-utils or Quartz cron:* more formats (Unix five-field, Quartz year field), but one more dependency for a feature Spring already ships.
+- *Compute the next slot in SQL:* PostgreSQL has no cron parser; `pg_cron` schedules database jobs, not application rows.
+- *Replay missed slots:* after a long outage a minutely workflow would run hundreds of times at once. The workflow runs once and then follows its schedule, the same rule as intervals.
+
+**Limits:**
+- Precision is the poll interval (1 s by default): a run starts up to one poll after its slot.
+- Five-field Unix expressions (`30 9 * * 1-5`) are rejected with a message showing the six-field form instead of being guessed.

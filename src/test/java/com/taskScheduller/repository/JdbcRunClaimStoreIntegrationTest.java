@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -36,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -141,6 +143,62 @@ class JdbcRunClaimStoreIntegrationTest {
 
         // The same due slot is gone: a second poll finds nothing.
         assertThat(claims.claimDueRuns("instance-b", 10, LEASE)).isEmpty();
+    }
+
+    @Test
+    void cronExpressionWorkflowMovesToItsNextMatchAfterTheDatabaseClock() {
+        Workflow hourly = workflowRepository.save(Workflow.restore(
+                UUID.randomUUID().toString(),
+                "hourly",
+                "",
+                Trigger.restore(TriggerType.CRON, 0, "0 0 * * * *", "UTC", past()),
+                true,
+                Instant.now(),
+                List.of(Step.restore(UUID.randomUUID().toString(), "s", 1,
+                        ActionType.LOG_MESSAGE, Map.of(), 0, 0))
+        ));
+
+        assertThat(claims.claimDueRuns("instance-a", 10, LEASE))
+                .extracting(ClaimedRun::workflowId)
+                .containsExactly(hourly.getId());
+
+        // The next run is the top of the next hour: in the future, at most one hour away, and
+        // not "one interval later" (the expression row stores interval_seconds = 0).
+        Map<String, Object> next = jdbcTemplate.queryForMap("""
+                SELECT next_run_time > now() AS in_future,
+                       next_run_time <= now() + INTERVAL '1 hour' AS within_hour,
+                       EXTRACT(MINUTE FROM next_run_time AT TIME ZONE 'UTC') AS minute,
+                       EXTRACT(SECOND FROM next_run_time AT TIME ZONE 'UTC') AS second
+                FROM workflows WHERE id = ?
+                """, hourly.getId());
+
+        assertThat(next.get("in_future")).isEqualTo(true);
+        assertThat(next.get("within_hour")).isEqualTo(true);
+        assertThat(((Number) next.get("minute")).intValue()).isZero();
+        assertThat(((Number) next.get("second")).intValue()).isZero();
+
+        // The restored workflow still carries its expression and zone.
+        Trigger stored = workflowRepository.findById(hourly.getId()).orElseThrow().getTrigger();
+        assertThat(stored.getCronExpression()).isEqualTo("0 0 * * * *");
+        assertThat(stored.getCronZone().getId()).isEqualTo("UTC");
+        assertThat(stored.getIntervalSeconds()).isZero();
+    }
+
+    @Test
+    void databaseRejectsRowsThatMixIntervalAndCronExpression() {
+        assertThatThrownBy(() -> jdbcTemplate.update("""
+                INSERT INTO workflows (id, name, description, enabled, trigger_type, interval_seconds,
+                                       cron_expression, cron_zone, next_run_time, created_at)
+                VALUES (?, 'mixed', '', TRUE, 'CRON', 60, '0 0 * * * *', 'UTC', now(), now())
+                """, UUID.randomUUID().toString()))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        assertThatThrownBy(() -> jdbcTemplate.update("""
+                INSERT INTO workflows (id, name, description, enabled, trigger_type, interval_seconds,
+                                       cron_expression, cron_zone, next_run_time, created_at)
+                VALUES (?, 'none', '', TRUE, 'CRON', 0, NULL, NULL, now(), now())
+                """, UUID.randomUUID().toString()))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test

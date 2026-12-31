@@ -31,7 +31,7 @@ The pool has four worker threads and a bounded waiting queue.
 
 One polling thread per instance asks `JdbcRunClaimStore` for due runs, up to the number of free slots (`aris.scheduler.max-concurrent-runs`).
 
-The claim is one transaction: `SELECT ... FOR UPDATE SKIP LOCKED` on due CRON workflows, `next_run_time` moved one interval past the database clock, and a `PENDING` execution inserted with the instance id as `owner_id` and a `lease_expires_at`.
+The claim is one transaction: `SELECT ... FOR UPDATE SKIP LOCKED` on due CRON workflows, `next_run_time` moved to the trigger's next slot after the database clock (one interval later, or the next match of its cron expression in its zone), and a `PENDING` execution inserted with the instance id as `owner_id` and a `lease_expires_at`.
 
 Claimed runs execute on the shared execution pool, not on the polling thread. The polling thread renews the leases of its in-progress runs on every heartbeat.
 
@@ -39,7 +39,7 @@ Several instances can share one database: each due slot is claimed by exactly on
 
 Before claiming new runs, each poll takes back scheduled runs whose lease expired (`recoverExpiredRuns`): they go back to `PENDING` under the polling instance with `attempt + 1`, or are marked `FAILED` after `aris.scheduler.max-run-attempts`. Starting and completing a run are fenced by `owner_id` and `attempt`, so an instance that lost its lease cannot overwrite the result of the new owner.
 
-Scheduling is interval-based, despite the internal trigger name `CRON`.
+A `CRON` trigger holds either an interval or a cron expression with a zone, never both; the `chk_workflow_schedule` constraint enforces the same rule in the database.
 
 ### Workflow Executor
 
