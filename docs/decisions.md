@@ -52,13 +52,20 @@ Short records of the choices that shape Aris, what was considered instead, and w
 
 ## 4. Retries per step, inside the same execution
 
-**Decision:** retries happen inside `WorkflowExecutor`, per step, up to `max_retries`, sleeping `retry_backoff_millis` between attempts. Every attempt is written to `execution_logs` with its `attempt_number`.
+**Decision:** retries happen inside `WorkflowExecutor`, per step, up to `max_retries`. Between attempts the executor waits an exponential backoff with jitter computed by `RetryBackoff`: retry *n* waits between half and all of `retry_backoff_millis * 2^(n-1)`, capped by `aris.executor.max-retry-backoff-millis` (5 minutes by default). Every attempt is written to `execution_logs` with its `attempt_number`, and a `RETRYING` line says how long the pause is.
 
 **Why:** a failed step is retried without creating a new execution and without re-running the steps that already succeeded. The execution history shows exactly which attempt failed and why.
 
 **Interruption:** when the application shuts down, the thread is interrupted and the executor stops retrying instead of sleeping through the backoff (`fix: stop workflow retries on interruption`). A retry never starts after shutdown began.
 
-**Cost:** the backoff is constant, not exponential, and there is no jitter. Retries happen in memory: if the process dies mid-retry, a scheduled run is taken back after its lease expires and starts again from its first step (decision 8); a manual run stays `RUNNING`.
+**Why exponential with jitter:** a receiver that is down or overloaded needs more room after each failure, and a constant pause keeps hitting it at the same rate. Without jitter, runs that failed at the same moment (one outage, many workflows) would retry at the same instant and fail together again. Aris uses "equal jitter" (half fixed, half random) instead of "full jitter" (random from zero): full jitter spreads the load a little better, but it can retry almost immediately, and a step configured with a 1 s backoff should never be retried after a few milliseconds. The base is still the `retryBackoffMillis` of the step, so existing workflows keep working; their first retry now waits between half the base and the base, and later retries wait longer.
+
+**Rejected alternatives:**
+- *Constant backoff (version 1):* simple, but it does not back off from a struggling receiver and synchronises retries.
+- *Exponential without jitter:* backs off, but runs that failed together stay in lockstep.
+- *A retry library (Spring Retry, Resilience4j):* one formula and an interruption-aware loop do not justify a dependency, and the loop here also writes the execution log of every attempt.
+
+**Cost:** retries happen in memory: if the process dies mid-retry, a scheduled run is taken back after its lease expires and starts again from its first step (decision 8); a manual run stays `RUNNING`.
 
 ## 5. HTTP actions disabled by default, with SSRF protection
 
@@ -105,3 +112,22 @@ Every write about a claimed run is fenced: `startRun` and `completeRun` only upd
 - Manual runs have no owner and no lease, so a manual run whose instance dies stays `RUNNING`. Giving them a lease would require the API-only instances (scheduler disabled) to send heartbeats too.
 - A run is detected as orphaned only after the lease expires (30 s by default) plus one poll.
 - Step logs are written when a run completes, so an attempt that crashed leaves no step logs. The attempt that takes over records a `lease-recovery` line and then its own steps.
+
+## 9. Cron expressions next to the interval schedule
+
+**Decision:** a `CRON` trigger has exactly one schedule: `interval_seconds > 0`, or a `cron_expression` with a `cron_zone` and `interval_seconds = 0`. Expressions are parsed with Spring's `CronExpression` (six fields, second precision, macros such as `@daily`). `Trigger.nextRunAfter` is the only place that computes the next slot, and `JdbcRunClaimStore` calls it with the database clock (`now()` read in the claim query), so interval and cron workflows go through the same claim path. A `CHECK` constraint (`chk_workflow_schedule`, migration V4) rejects rows that mix both schedules or have neither.
+
+**Why:**
+- The interval API keeps working unchanged; existing rows are valid under the new constraint.
+- Spring's parser is already on the classpath (`spring-context`), handles day-of-week ranges, `L`, `W`, `#` and daylight-saving changes through `ZonedDateTime`, and is the same syntax as `@Scheduled`.
+- The zone is stored per workflow because "9:30 on weekdays" means a different instant in São Paulo and in UTC, and only the zone, not a fixed offset, follows daylight saving.
+- Invalid expressions, unknown zones and expressions that never match (such as 30 February) fail at creation with `400`, never later inside the claim transaction.
+
+**Rejected alternatives:**
+- *cron-utils or Quartz cron:* more formats (Unix five-field, Quartz year field), but one more dependency for a feature Spring already ships.
+- *Compute the next slot in SQL:* PostgreSQL has no cron parser; `pg_cron` schedules database jobs, not application rows.
+- *Replay missed slots:* after a long outage a minutely workflow would run hundreds of times at once. The workflow runs once and then follows its schedule, the same rule as intervals.
+
+**Limits:**
+- Precision is the poll interval (1 s by default): a run starts up to one poll after its slot.
+- Five-field Unix expressions (`30 9 * * 1-5`) are rejected with a message showing the six-field form instead of being guessed.

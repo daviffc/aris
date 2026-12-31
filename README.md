@@ -38,9 +38,9 @@ Why the engine is built the way it is: [docs/decisions.md](docs/decisions.md).
 ## Features
 
 - REST API for creating and retrieving workflows
-- Manual and interval-based workflow triggers
+- Manual triggers, fixed-interval schedules and cron expressions with a time zone
 - Ordered workflow steps
-- Retry policies and configurable retry backoff
+- Retries per step with exponential backoff and jitter (capped)
 - Execution states and step-level logs
 - PostgreSQL persistence using Spring JDBC
 - Versioned database migrations with Flyway
@@ -109,9 +109,21 @@ A workflow contains an ordered list of steps and a trigger.
 Supported triggers:
 
 - `MANUAL`: execution is requested through the REST API.
-- `CRON`: execution is scheduled using an interval in seconds.
+- `CRON`: scheduled execution, with exactly one of:
+  - `intervalSeconds`: runs every *n* seconds;
+  - `cronExpression`: a six-field Spring cron expression (`second minute hour day-of-month month day-of-week`, macros such as `@daily` accepted), evaluated in `cronZone` (IANA zone, default `UTC`).
 
-Despite the name `CRON`, the current implementation does not parse traditional cron expressions.
+```json
+{
+  "name": "weekday-report",
+  "triggerType": "CRON",
+  "cronExpression": "0 30 9 * * MON-FRI",
+  "cronZone": "America/Sao_Paulo",
+  "steps": [{ "name": "log", "actionType": "LOG_MESSAGE", "config": { "message": "report" } }]
+}
+```
+
+Slots missed while no instance was running are not replayed: the workflow runs once and then follows its schedule. See [decision 9](docs/decisions.md#9-cron-expressions-next-to-the-interval-schedule).
 
 Supported action types:
 
@@ -127,7 +139,7 @@ PENDING -> RUNNING -> SUCCEEDED
                   \-> FAILED
 ```
 
-Step execution supports retries and records the outcome of each attempt.
+Step execution supports retries and records the outcome of each attempt. Retry *n* of a step waits between half and all of `retryBackoffMillis * 2^(n-1)`, capped by `aris.executor.max-retry-backoff-millis` (5 minutes); see [decision 4](docs/decisions.md#4-retries-per-step-inside-the-same-execution).
 
 Scheduled runs are claimed in PostgreSQL by one instance with a lease that it renews while the run is in progress. If that instance dies, another one takes the run back when the lease expires and runs it again from the first step, up to `aris.scheduler.max-run-attempts` (3) times, and then marks it `FAILED`. Delivery is at-least-once: HTTP actions send an `Idempotency-Key` header (`<execution id>:<step id>`) so the receiver can ignore repeats. See [decision 8](docs/decisions.md#8-recovery-of-expired-leases-at-least-once-fenced-by-the-attempt-number).
 
@@ -302,7 +314,7 @@ Current limitations include:
 - HTTP action allowlisting is not a complete SSRF defense
 - Scheduled runs are at-least-once: a run whose instance dies is executed again from its first step, so receivers of HTTP actions should honour the `Idempotency-Key` header
 - Manual runs are not recovered: if their instance dies, they stay `RUNNING`
-- Workflow scheduling uses intervals rather than cron expressions
+- Cron expressions have second precision but runs start on the next poll (1 s by default), and missed slots are not replayed
 - No production cloud infrastructure or centralized monitoring
 
 Do not expose the REST API directly to the public internet.

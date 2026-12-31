@@ -54,16 +54,20 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
                     enabled,
                     trigger_type,
                     interval_seconds,
+                    cron_expression,
+                    cron_zone,
                     next_run_time,
                     created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
                     name = EXCLUDED.name,
                     description = EXCLUDED.description,
                     enabled = EXCLUDED.enabled,
                     trigger_type = EXCLUDED.trigger_type,
                     interval_seconds = EXCLUDED.interval_seconds,
+                    cron_expression = EXCLUDED.cron_expression,
+                    cron_zone = EXCLUDED.cron_zone,
                     next_run_time = EXCLUDED.next_run_time
                 """,
                 workflow.getId(),
@@ -72,6 +76,10 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
                 workflow.isEnabled(),
                 workflow.getTrigger().getType().name(),
                 workflow.getTrigger().getIntervalSeconds(),
+                workflow.getTrigger().getCronExpression(),
+                workflow.getTrigger().getCronZone() == null
+                        ? null
+                        : workflow.getTrigger().getCronZone().getId(),
                 toTimestamp(workflow.getTrigger().getNextRunTime()),
                 Timestamp.from(workflow.getCreatedAt())
         );
@@ -121,6 +129,8 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
                     enabled,
                     trigger_type,
                     interval_seconds,
+                    cron_expression,
+                    cron_zone,
                     next_run_time,
                     created_at
                 FROM workflows
@@ -154,6 +164,8 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
                     enabled,
                     trigger_type,
                     interval_seconds,
+                    cron_expression,
+                    cron_zone,
                     next_run_time,
                     created_at
                 FROM workflows
@@ -237,6 +249,8 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
                 rs.getBoolean("enabled"),
                 TriggerType.valueOf(rs.getString("trigger_type")),
                 rs.getLong("interval_seconds"),
+                rs.getString("cron_expression"),
+                rs.getString("cron_zone"),
                 nextRun == null ? null : nextRun.toInstant(),
                 rs.getTimestamp("created_at").toInstant()
         );
@@ -261,6 +275,8 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
         Trigger trigger = Trigger.restore(
                 row.triggerType(),
                 row.intervalSeconds(),
+                row.cronExpression(),
+                row.cronZone(),
                 row.nextRunTime()
         );
 
@@ -308,6 +324,8 @@ public class JdbcWorkflowRepository implements WorkflowRepository {
             boolean enabled,
             TriggerType triggerType,
             long intervalSeconds,
+            String cronExpression,
+            String cronZone,
             Instant nextRunTime,
             Instant createdAt
     ) {}

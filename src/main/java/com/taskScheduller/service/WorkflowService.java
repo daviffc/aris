@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -25,6 +26,9 @@ import java.util.concurrent.RejectedExecutionException;
 public class WorkflowService {
 
     private static final Logger log = LoggerFactory.getLogger(WorkflowService.class);
+
+    /** Zone used for a cron expression when the request does not name one. */
+    static final String DEFAULT_CRON_ZONE = "UTC";
 
     private final WorkflowRepository workflowRepository;
     private final ExecutionRepository executionRepository;
@@ -46,13 +50,21 @@ public class WorkflowService {
     public Workflow create(CreateWorkflowRequest request) {
         Trigger trigger = switch (request.triggerType()) {
             case CRON -> {
-                if (request.intervalSeconds() == null) {
+                boolean hasInterval = request.intervalSeconds() != null;
+                boolean hasExpression = request.cronExpression() != null;
+
+                if (hasInterval == hasExpression) {
                     throw new IllegalArgumentException(
-                            "intervalSeconds is required for CRON triggers"
+                            "CRON triggers need exactly one of intervalSeconds or cronExpression"
                     );
                 }
 
-                yield Trigger.cron(request.intervalSeconds());
+                if (hasInterval) {
+                    yield Trigger.cron(request.intervalSeconds());
+                }
+
+                String zone = request.cronZone() == null ? DEFAULT_CRON_ZONE : request.cronZone();
+                yield Trigger.cronExpression(request.cronExpression(), zone, Instant.now());
             }
 
             case MANUAL -> Trigger.manual();

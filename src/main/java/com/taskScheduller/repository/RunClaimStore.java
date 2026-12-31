@@ -17,7 +17,8 @@ public interface RunClaimStore {
 
     /**
      * Claims at most {@code limit} enabled CRON workflows whose next run time has passed. In the same
-     * transaction it moves each workflow's next run time one interval past the database clock and
+     * transaction it moves each workflow's next run time to its next slot after the database clock
+     * (one interval later, or the next time its cron expression matches) and
      * inserts a {@code PENDING} execution owned by {@code ownerId} with a lease of {@code lease}.
      */
     List<ClaimedRun> claimDueRuns(String ownerId, int limit, Duration lease);

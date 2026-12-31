@@ -17,7 +17,7 @@ Progress tracker for Aris version 2. Each item lands on `main` through a pull re
       heartbeat; scheduled runs execute off the scheduler thread
 - [x] Recovery: runs stuck in `RUNNING` are retried or failed when the lease expires (at-least-once,
       documented), idempotency key on HTTP actions
-- [ ] Exponential backoff with jitter and real cron expressions, keeping the interval trigger
+- [x] Exponential backoff with jitter and real cron expressions, keeping the interval trigger
 - [ ] Spring Security with read, operate and admin roles, with access-denied tests
 - [ ] Micrometer, Actuator health checks and OpenTelemetry tracing
 - [ ] Integration test with two instances: no scheduled run executes twice on the normal path, and
