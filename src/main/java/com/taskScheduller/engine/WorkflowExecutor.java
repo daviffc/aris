@@ -4,21 +4,44 @@ package com.taskScheduller.engine;
 import com.taskScheduller.domain.*;
 import com.taskScheduller.domain.enums.ActionType;
 import com.taskScheduller.domain.enums.StepStatus;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+/**
+ * Runs the steps of one execution in order, with retries per step.
+ *
+ * <p>Every execution and every step is a Micrometer {@link Observation}. With Spring Boot Actuator,
+ * one observation becomes both a timer and a trace span:
+ * <ul>
+ *   <li>{@value #EXECUTION_OBSERVATION}: one per execution, tagged {@code outcome} (succeeded, failed,
+ *       cancelled); the span carries the workflow and execution ids.</li>
+ *   <li>{@value #STEP_OBSERVATION}: one per step, child of the execution span, tagged {@code action}
+ *       and {@code outcome}. Each scheduled retry is a {@code retry} event, which Micrometer counts as
+ *       {@code aris.step.retry}.</li>
+ * </ul>
+ * Ids are high-cardinality values: they go to the span, never to a metric tag.
+ */
 @Component
 public class WorkflowExecutor {
+
+    static final String EXECUTION_OBSERVATION = "aris.execution";
+    static final String STEP_OBSERVATION = "aris.step";
+
+    private static final Observation.Event RETRY_EVENT = Observation.Event.of("retry", "step retry scheduled");
 
     private final Map<ActionType, ActionExecutor> executors;
     private final RetryBackoff retryBackoff;
     private final Sleeper sleeper;
+    private final ObservationRegistry observations;
 
     private enum StepExecutionResult {
         SUCCEEDED,
@@ -30,15 +53,21 @@ public class WorkflowExecutor {
         this(actionExecutors, RetryBackoff.DEFAULT_MAX_DELAY_MILLIS);
     }
 
+    public WorkflowExecutor(List<ActionExecutor> actionExecutors, long maxRetryBackoffMillis) {
+        this(actionExecutors, maxRetryBackoffMillis, ObservationRegistry.NOOP);
+    }
+
     @Autowired
     public WorkflowExecutor(
             List<ActionExecutor> actionExecutors,
-            @Value("${aris.executor.max-retry-backoff-millis:300000}") long maxRetryBackoffMillis
+            @Value("${aris.executor.max-retry-backoff-millis:300000}") long maxRetryBackoffMillis,
+            ObservationRegistry observations
     ) {
         this(
                 actionExecutors,
                 RetryBackoff.withMaxDelay(maxRetryBackoffMillis),
-                ThreadUtils::sleepQuietly
+                ThreadUtils::sleepQuietly,
+                observations
         );
     }
 
@@ -47,8 +76,18 @@ public class WorkflowExecutor {
             RetryBackoff retryBackoff,
             Sleeper sleeper
     ) {
+        this(actionExecutors, retryBackoff, sleeper, ObservationRegistry.NOOP);
+    }
+
+    WorkflowExecutor(
+            List<ActionExecutor> actionExecutors,
+            RetryBackoff retryBackoff,
+            Sleeper sleeper,
+            ObservationRegistry observations
+    ) {
         this.retryBackoff = Objects.requireNonNull(retryBackoff, "retryBackoff must not be null");
         this.sleeper = Objects.requireNonNull(sleeper, "sleeper must not be null");
+        this.observations = Objects.requireNonNull(observations, "observations must not be null");
         this.executors = new HashMap<>();
 
         for (ActionExecutor executor : actionExecutors) {
@@ -56,9 +95,31 @@ public class WorkflowExecutor {
         }
     }
 
+    private StepExecutionResult runStep(Step step, Execution execution) {
+        Observation observation = Observation.createNotStarted(STEP_OBSERVATION, observations)
+                .contextualName("step " + step.getName())
+                .lowCardinalityKeyValue("action", String.valueOf(step.getActionType()))
+                .highCardinalityKeyValue("aris.step.id", String.valueOf(step.getId()))
+                .start();
+
+        StepExecutionResult result = StepExecutionResult.FAILED;
+
+        try (Observation.Scope ignored = observation.openScope()) {
+            result = runStepWithRetries(step, execution, observation);
+            return result;
+        } catch (RuntimeException e) {
+            observation.error(e);
+            throw e;
+        } finally {
+            observation.lowCardinalityKeyValue("outcome", result.name().toLowerCase(Locale.ROOT));
+            observation.stop();
+        }
+    }
+
     private StepExecutionResult runStepWithRetries(
             Step step,
-            Execution execution
+            Execution execution,
+            Observation observation
     ) {
         if (Thread.currentThread().isInterrupted()) {
             return StepExecutionResult.CANCELLED;
@@ -137,6 +198,8 @@ public class WorkflowExecutor {
                         attempt
                 );
 
+                observation.event(RETRY_EVENT);
+
                 execution.addLog(new ExecutionLog(
                         step.getId(),
                         step.getName(),
@@ -161,6 +224,24 @@ public class WorkflowExecutor {
     }
 
     public Execution execute(Workflow workflow, Execution execution) {
+        Observation observation = Observation.createNotStarted(EXECUTION_OBSERVATION, observations)
+                .contextualName("execute workflow")
+                .highCardinalityKeyValue("aris.workflow.id", String.valueOf(workflow.getId()))
+                .highCardinalityKeyValue("aris.execution.id", String.valueOf(execution.getId()))
+                .start();
+
+        try (Observation.Scope ignored = observation.openScope()) {
+            return runSteps(workflow, execution);
+        } catch (RuntimeException e) {
+            observation.error(e);
+            throw e;
+        } finally {
+            observation.lowCardinalityKeyValue("outcome", String.valueOf(execution.getStatus()).toLowerCase(Locale.ROOT));
+            observation.stop();
+        }
+    }
+
+    private Execution runSteps(Workflow workflow, Execution execution) {
         execution.markRunning();
 
         boolean failed = false;
@@ -184,10 +265,7 @@ public class WorkflowExecutor {
                 continue;
             }
 
-            StepExecutionResult result = runStepWithRetries(
-                    step,
-                    execution
-            );
+            StepExecutionResult result = runStep(step, execution);
 
             if (result == StepExecutionResult.FAILED) {
                 failed = true;

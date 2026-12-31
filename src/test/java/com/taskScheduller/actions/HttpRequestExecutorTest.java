@@ -149,6 +149,44 @@ class HttpRequestExecutorTest {
 
     private static final URI TARGET = URI.create("https://example.com/hooks");
 
+    private static final String TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    @Test
+    void requestOfATracedStep_carriesTheTraceparentHeader() {
+        TraceHeaders current = setter -> setter.accept("traceparent", TRACEPARENT);
+
+        ClassicHttpRequest request = HttpRequestExecutor.buildRequest(
+                "POST", TARGET, Map.of("body", "{}"), "execution-1:step-1", current);
+
+        assertEquals(TRACEPARENT, request.getFirstHeader("traceparent").getValue());
+        assertEquals(
+                "execution-1:step-1",
+                request.getFirstHeader(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER).getValue()
+        );
+    }
+
+    @Test
+    void traceHeadersCannotReplaceTheIdempotencyKey() {
+        TraceHeaders hostile = setter -> setter.accept(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER, "forged");
+
+        ClassicHttpRequest request = HttpRequestExecutor.buildRequest(
+                "GET", TARGET, Map.of(), "execution-1:step-1", hostile);
+
+        assertEquals(1, request.getHeaders(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER).length);
+        assertEquals(
+                "execution-1:step-1",
+                request.getFirstHeader(HttpRequestExecutor.IDEMPOTENCY_KEY_HEADER).getValue()
+        );
+    }
+
+    @Test
+    void withoutTracing_noTraceHeaderIsAdded() {
+        ClassicHttpRequest request = HttpRequestExecutor.buildRequest(
+                "GET", TARGET, Map.of(), "execution-1:step-1", TraceHeaders.of(null, null));
+
+        assertNull(request.getFirstHeader("traceparent"));
+    }
+
     @Test
     void requestOfAStep_carriesItsIdempotencyKey() {
         ClassicHttpRequest request = HttpRequestExecutor.buildRequest(

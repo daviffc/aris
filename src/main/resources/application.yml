@@ -20,7 +20,7 @@ spring:
 aris:
   security:
     # Comma-separated name:ROLE:sha256-of-key entries, roles READER, OPERATOR or ADMIN (see ApiKeyRegistry).
-    # Empty means every endpoint except /build-info answers 401.
+    # Empty means every endpoint except /build-info and /actuator/health answers 401.
     api-keys: ${ARIS_API_KEYS:}
   http-actions:
     enabled: ${ARIS_HTTP_ACTIONS_ENABLED:false}
@@ -38,6 +38,33 @@ aris:
     # A run whose instance stopped renewing its lease is run again elsewhere, up to this many attempts.
     max-run-attempts: ${ARIS_SCHEDULER_MAX_RUN_ATTEMPTS:3}
     instance-id: ${ARIS_INSTANCE_ID:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Only these two; SecurityConfig decides who may call them.
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        # /actuator/health/liveness and /actuator/health/readiness for container orchestrators.
+        enabled: true
+      # Health is public, so it shows component statuses (db, diskSpace) but never their details.
+      show-components: always
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,db
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  tracing:
+    # Low volume (one span per execution and per step), so every trace is kept by default.
+    sampling:
+      probability: ${ARIS_TRACING_SAMPLING_PROBABILITY:1.0}
+  # Spans are exported over OTLP only when MANAGEMENT_OTLP_TRACING_ENDPOINT is set
+  # (for example http://localhost:4318/v1/traces); without it they only feed the log correlation ids.
 
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
