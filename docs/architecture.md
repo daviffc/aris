@@ -31,7 +31,7 @@ The pool has four worker threads and a bounded waiting queue.
 
 ### Workflow Scheduler
 
-`WorkflowScheduller` has no in-memory queue. The `workflows.next_run_time` column is the schedule.
+`WorkflowScheduler` has no in-memory queue. The `workflows.next_run_time` column is the schedule.
 
 One polling thread per instance asks `JdbcRunClaimStore` for due runs, up to the number of free slots (`aris.scheduler.max-concurrent-runs`).
 

@@ -22,7 +22,7 @@ RUN groupadd --system aris \
 WORKDIR /app
 
 COPY --from=build --chown=aris:aris \
-    /app/target/ArisTaskScheduller-1.0-SNAPSHOT.jar app.jar
+    /app/target/ArisTaskScheduler-1.0-SNAPSHOT.jar app.jar
 
 USER aris
 

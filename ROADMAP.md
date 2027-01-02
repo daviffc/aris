@@ -22,6 +22,7 @@ Progress tracker for Aris version 2. Each item lands on `main` through a pull re
 - [x] Micrometer, Actuator health checks and OpenTelemetry tracing
 - [x] Integration test with two instances: no scheduled run executes twice on the normal path, and
       losing one instance does not lose a run
-- [ ] Rename `taskScheduller` / `WorkflowScheduller` to the correct spelling (refactor only)
+- [x] Rename the `taskScheduller` package and `WorkflowScheduller` class to the correct spelling
+      (refactor only; the published container image keeps its old name so existing pulls keep working)
 - [ ] Load measurement script with real results
 - [ ] `docs/SYSTEM-DESIGN.pt-BR.md`

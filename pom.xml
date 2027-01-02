@@ -11,8 +11,8 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.taskScheduller</groupId>
-    <artifactId>ArisTaskScheduller</artifactId>
+    <groupId>com.taskscheduler</groupId>
+    <artifactId>ArisTaskScheduler</artifactId>
     <version>1.0-SNAPSHOT</version>
 
     <properties>
