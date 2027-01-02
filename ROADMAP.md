@@ -20,7 +20,7 @@ Progress tracker for Aris version 2. Each item lands on `main` through a pull re
 - [x] Exponential backoff with jitter and real cron expressions, keeping the interval trigger
 - [x] Spring Security with read, operate and admin roles, with access-denied tests
 - [x] Micrometer, Actuator health checks and OpenTelemetry tracing
-- [ ] Integration test with two instances: no scheduled run executes twice on the normal path, and
+- [x] Integration test with two instances: no scheduled run executes twice on the normal path, and
       losing one instance does not lose a run
 - [ ] Rename `taskScheduller` / `WorkflowScheduller` to the correct spelling (refactor only)
 - [ ] Load measurement script with real results
