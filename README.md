@@ -337,6 +337,8 @@ mvn clean verify
 
 The test suite covers domain restoration, workflow execution, retry behavior, scheduler behavior, PostgreSQL persistence, execution history, and selected security and capacity controls.
 
+`TwoInstanceSchedulingIntegrationTest` runs two schedulers against one PostgreSQL database: on the normal path no scheduled run executes twice, and when one instance dies in the middle of its runs the other finishes every one of them.
+
 PostgreSQL integration tests use Testcontainers and require Docker.
 
 ## CI/CD
