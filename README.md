@@ -87,7 +87,7 @@ Aris follows a layered backend architecture:
           +------------+------------+
           |                         |
           v                         v
-  WorkflowScheduller  ---->  WorkflowExecutor
+  WorkflowScheduler  ---->  WorkflowExecutor
   (claims due runs          (on the execution pool)
    from PostgreSQL)                 |
           |                         v
